@@ -413,6 +413,112 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         return;
     }
 
+    if (rp.fast_path == 6 && zb_row) {
+        /* PoT 8-bit alpha-blended texture, Z-test ON, Z-write ON (trees, foliage, RGBA atlases) */
+        const uint16_t *tex_px = rp.tex_px;
+        const uint8_t *tex_alpha = rp.tex_alpha;
+        const uint32_t w_mask = rp.w_mask;
+        const uint32_t h_mask = rp.h_mask;
+        const int32_t w_shift = rp.w_shift;
+        uint16_t *fp = fb_row + x_start;
+        uint16_t *zp = zb_row + x_start;
+        int32_t count = x_end - x_start + 1;
+        while (count--) {
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+            if (zval <= *zp) {
+                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
+                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
+                uint32_t ti = (ty << w_shift) | tx;
+                uint8_t a = tex_alpha[ti];
+                if (a >= 252u) {
+                    *fp = tex_px[ti];
+                    *zp = zval;
+                } else if (a > 0u) {
+                    *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+                    if (a >= 128u) *zp = zval;
+                }
+            }
+            fp++; zp++;
+            cur_z += dz; cur_u += du; cur_v += dv;
+        }
+        return;
+    }
+
+    if (rp.fast_path == 7 && zb_row) {
+        /* PoT opaque texture + MODULATE (Gouraud or flat), Z-test ON, Z-write ON */
+        const uint16_t *tex_px = rp.tex_px;
+        const uint32_t w_mask = rp.w_mask;
+        const uint32_t h_mask = rp.h_mask;
+        const int32_t w_shift = rp.w_shift;
+        uint16_t *fp = fb_row + x_start;
+        uint16_t *zp = zb_row + x_start;
+        int32_t count = x_end - x_start + 1;
+        if (L->r == R->r && L->g == R->g && L->b == R->b) {
+            uint32_t cr = static_cast<uint32_t>(L->r >> 16);
+            uint32_t cg = static_cast<uint32_t>(L->g >> 16);
+            uint32_t cb = static_cast<uint32_t>(L->b >> 16);
+            if ((cr & cg & cb) >= 255u) {
+                while (count--) {
+                    uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                    if (zval <= *zp) {
+                        uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
+                        uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
+                        *fp = tex_px[(ty << w_shift) | tx];
+                        *zp = zval;
+                    }
+                    fp++; zp++;
+                    cur_z += dz; cur_u += du; cur_v += dv;
+                }
+            } else {
+                while (count--) {
+                    uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                    if (zval <= *zp) {
+                        uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
+                        uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
+                        uint16_t tc = tex_px[(ty << w_shift) | tx];
+                        uint32_t r = (((tc >> 11) & 0x1Fu) * cr) >> 8;
+                        uint32_t g = (((tc >> 5) & 0x3Fu) * cg) >> 8;
+                        uint32_t b = ((tc & 0x1Fu) * cb) >> 8;
+                        *fp = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                        *zp = zval;
+                    }
+                    fp++; zp++;
+                    cur_z += dz; cur_u += du; cur_v += dv;
+                }
+            }
+            return;
+        }
+        int32_t dr = div_step_q20((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8, span, inv_s);
+        int32_t dg = div_step_q20((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8, span, inv_s);
+        int32_t db = div_step_q20((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8, span, inv_s);
+        int32_t cur_r = (L->r >> 8) + pre * dr;
+        int32_t cur_g = (L->g >> 8) + pre * dg;
+        int32_t cur_b = (L->b >> 8) + pre * db;
+        while (count--) {
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+            if (zval <= *zp) {
+                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
+                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
+                uint16_t tc = tex_px[(ty << w_shift) | tx];
+                uint32_t cr = static_cast<uint32_t>(cur_r >> 8);
+                if (cr > 255u) cr = (cur_r < 0) ? 0u : 255u;
+                uint32_t cg = static_cast<uint32_t>(cur_g >> 8);
+                if (cg > 255u) cg = (cur_g < 0) ? 0u : 255u;
+                uint32_t cb = static_cast<uint32_t>(cur_b >> 8);
+                if (cb > 255u) cb = (cur_b < 0) ? 0u : 255u;
+                uint32_t r = (((tc >> 11) & 0x1Fu) * cr) >> 8;
+                uint32_t g = (((tc >> 5) & 0x3Fu) * cg) >> 8;
+                uint32_t b = ((tc & 0x1Fu) * cb) >> 8;
+                *fp = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                *zp = zval;
+            }
+            fp++; zp++;
+            cur_z += dz; cur_u += du; cur_v += dv;
+            cur_r += dr; cur_g += dg; cur_b += db;
+        }
+        return;
+    }
+
     int32_t dr = rp.need_rgb ? div_step_q20((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8, span, inv_s) : 0;
     int32_t dg = rp.need_rgb ? div_step_q20((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8, span, inv_s) : 0;
     int32_t db = rp.need_rgb ? div_step_q20((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8, span, inv_s) : 0;
@@ -872,24 +978,36 @@ void midp_3d_draw_triangles(
     if (rp.tex_pot) {
         while ((1 << rp.w_shift) < rp.tex_w) rp.w_shift++;
     }
+    /* If MODULATE is requested on a textured mesh whose vertex/light color is guaranteed pure white,
+       downgrade to REPLACE so it hits the zero-branch PoT texture fast paths. */
+    if (blend_mode == MIDP_3D_BLEND_MODULATE && rp.has_tex && colors_argb == nullptr &&
+        (!g_ctx.lighting_enabled || norms_q14 == nullptr || g_ctx.ambient_rgb == 0x00FFFFFFu)) {
+        blend_mode = MIDP_3D_BLEND_REPLACE;
+    }
     rp.blend_mode = blend_mode;
     rp.need_rgb = !rp.has_tex || (blend_mode == MIDP_3D_BLEND_MODULATE);
     rp.z_test = (z_test != 0);
     rp.z_write = (z_write != 0);
     const bool has_soft_alpha = rp.has_tex && rp.tex_alpha && (tex->alpha_mode == MIDP_ALPHA_8BIT);
     rp.fast_path = 0;
-    if (rp.tex_pot && !rp.need_rgb &&
+    if (rp.tex_pot &&
         blend_mode != MIDP_3D_BLEND_ADD &&
         blend_mode != MIDP_3D_BLEND_HALF &&
         blend_mode != MIDP_3D_BLEND_SUB) {
-        if (!rp.tex_alpha) {
-            if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
-            else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
-            else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
-        } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
-            if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
-        } else if (rp.z_test && rp.z_write && rp.zbuf) {
-            rp.fast_path = 2;
+        if (!rp.need_rgb) {
+            if (!rp.tex_alpha) {
+                if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
+                else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
+                else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
+            } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
+                if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
+                else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 6;
+            } else if (rp.z_test && rp.z_write && rp.zbuf) {
+                rp.fast_path = 2;
+            }
+        } else if (blend_mode == MIDP_3D_BLEND_MODULATE && !rp.tex_alpha &&
+                   rp.z_test && rp.z_write && rp.zbuf) {
+            rp.fast_path = 7;
         }
     }
 

@@ -11,6 +11,9 @@ public abstract class Object3D {
     public void setUserID(int userID) { this.userID = userID; }
     public Object getUserObject() { return userObject; }
     public void setUserObject(Object userObject) { this.userObject = userObject; }
+    public Object3D find(int userID) {
+        return (this.userID == userID) ? this : null;
+    }
     public int animate(int time) { return 0; }
     public Object3D duplicate() { return this; }
 

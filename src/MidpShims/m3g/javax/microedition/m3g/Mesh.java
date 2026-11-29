@@ -30,4 +30,33 @@ public class Mesh extends Node {
     public IndexBuffer getIndexBuffer(int index) { return submeshes[index]; }
     public Appearance getAppearance(int index) { return appearances[index]; }
     public void setAppearance(int index, Appearance appearance) { appearances[index] = appearance; }
+
+    public Object3D duplicate() {
+        Mesh copy = new Mesh(vertices, submeshes, appearances);
+        copyTransformableTo(copy);
+        copy.setRenderingEnable(isRenderingEnabled());
+        copy.setPickingEnable(isPickingEnabled());
+        copy.setScope(getScope());
+        return copy;
+    }
+
+    public Object3D find(int userID) {
+        Object3D r = super.find(userID);
+        if (r != null) return r;
+        if (vertices != null) {
+            r = vertices.find(userID);
+            if (r != null) return r;
+        }
+        for (int i = 0; i < submeshes.length; i++) {
+            if (submeshes[i] != null) {
+                r = submeshes[i].find(userID);
+                if (r != null) return r;
+            }
+            if (appearances[i] != null) {
+                r = appearances[i].find(userID);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
 }

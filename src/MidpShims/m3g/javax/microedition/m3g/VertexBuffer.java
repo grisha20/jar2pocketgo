@@ -14,8 +14,10 @@ public class VertexBuffer extends Object3D {
     private final float[][] tcBias = new float[4][3];
 
     private int[] cachedPosQ16;
+    private float[] cachedBounds;
     private int[][] cachedUvQ16 = new int[4][];
     private int[] cachedColorsArgb;
+    private boolean cachedColorsChecked;
     private short[] cachedNormalsQ14;
 
     public int getVertexCount() {
@@ -36,6 +38,7 @@ public class VertexBuffer extends Object3D {
             for (int i = 0; i < 3 && i < bias.length; i++) posBias[i] = bias[i];
         }
         this.cachedPosQ16 = null;
+        this.cachedBounds = null;
     }
 
     public VertexArray getPositions(float[] scaleBias) {
@@ -79,6 +82,7 @@ public class VertexBuffer extends Object3D {
     public void setColors(VertexArray colors) {
         this.colors = colors;
         this.cachedColorsArgb = null;
+        this.cachedColorsChecked = false;
     }
 
     public VertexArray getColors() { return colors; }
@@ -86,6 +90,7 @@ public class VertexBuffer extends Object3D {
     public void setDefaultColor(int ARGB) {
         this.defaultColor = ARGB;
         this.cachedColorsArgb = null;
+        this.cachedColorsChecked = false;
     }
 
     public int getDefaultColor() { return defaultColor; }
@@ -123,6 +128,27 @@ public class VertexBuffer extends Object3D {
         return out;
     }
 
+    public float[] getLocalBounds() {
+        if (cachedBounds != null) return cachedBounds;
+        int[] p = flattenPositionsQ16();
+        if (p == null || p.length < 3) return null;
+        int minX = p[0], maxX = p[0];
+        int minY = p[1], maxY = p[1];
+        int minZ = p[2], maxZ = p[2];
+        for (int i = 3; i + 2 < p.length; i += 3) {
+            int x = p[i], y = p[i + 1], z = p[i + 2];
+            if (x < minX) minX = x; else if (x > maxX) maxX = x;
+            if (y < minY) minY = y; else if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; else if (z > maxZ) maxZ = z;
+        }
+        final float inv = 1.0f / 65536.0f;
+        cachedBounds = new float[] {
+            minX * inv, minY * inv, minZ * inv,
+            maxX * inv, maxY * inv, maxZ * inv
+        };
+        return cachedBounds;
+    }
+
     public int[] flattenUvQ16(int index) {
         if (index < 0 || index >= texCoords.length || texCoords[index] == null) return null;
         if (cachedUvQ16[index] != null) return cachedUvQ16[index];
@@ -155,11 +181,12 @@ public class VertexBuffer extends Object3D {
     }
 
     public int[] flattenColorsArgb() {
-        if (colors == null && defaultColor == 0xFFFFFFFF) return null;
-        if (cachedColorsArgb != null) return cachedColorsArgb;
+        if (colors == null && (defaultColor & 0x00FFFFFF) == 0x00FFFFFF) return null;
+        if (cachedColorsChecked) return cachedColorsArgb;
         int n = getVertexCount();
         if (n <= 0) return null;
         int[] out = new int[n];
+        boolean allWhite = true;
         if (colors != null) {
             int comp = colors.getComponentCount();
             byte[] b = colors.internalBytes();
@@ -177,13 +204,16 @@ public class VertexBuffer extends Object3D {
                     bl = (comp >= 3) ? (s[i * comp + 2] & 0xFF) : 0;
                     if (comp == 4) a = s[i * comp + 3] & 0xFF;
                 }
+                if (r != 255 || g != 255 || bl != 255) allWhite = false;
                 out[i] = (a << 24) | (r << 16) | (g << 8) | bl;
             }
         } else {
+            allWhite = false;
             for (int i = 0; i < n; i++) out[i] = defaultColor;
         }
-        cachedColorsArgb = out;
-        return out;
+        cachedColorsChecked = true;
+        cachedColorsArgb = allWhite ? null : out;
+        return cachedColorsArgb;
     }
 
     private static int blZero() { return 0; }

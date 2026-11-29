@@ -8,10 +8,12 @@ public class Light extends Node {
 
     private int mode = DIRECTIONAL;
     private int color = 0x00FFFFFF;
+    private float intensity = 1.0f;
 
     public void setMode(int mode) { this.mode = mode; }
     public int getMode() { return mode; }
     public void setColor(int RGB) { this.color = RGB; }
     public int getColor() { return color; }
-    public void setIntensity(float intensity) {}
+    public void setIntensity(float intensity) { this.intensity = intensity; }
+    public float getIntensity() { return intensity; }
 }

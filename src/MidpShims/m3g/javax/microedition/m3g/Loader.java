@@ -44,22 +44,15 @@ public final class Loader {
 
     public static Object3D[] load(String name) {
         if (name == null) throw new NullPointerException();
-        InputStream is = Loader.class.getResourceAsStream(name.startsWith("/") ? name : "/" + name);
-        if (is == null) {
+        byte[] raw = jar2pocketgo.PakResources.readAllBytes(name.startsWith("/") ? name : "/" + name);
+        if (raw == null) {
+            raw = jar2pocketgo.PakResources.readAllBytes(name);
+        }
+        if (raw == null || raw.length == 0) {
             NativeBridge.logOnce(501, "M3G Loader resource not found: " + name);
             return new Object3D[0];
         }
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = is.read(buf)) >= 0) baos.write(buf, 0, n);
-            is.close();
-            byte[] raw = baos.toByteArray();
-            return load(raw, 0);
-        } catch (Throwable t) {
-            return new Object3D[0];
-        }
+        return load(raw, 0);
     }
 
     private static boolean matchMagic(byte[] d, int off) {
@@ -318,10 +311,26 @@ public final class Loader {
                 case 20: return readVertexArray();
                 case 21: return readVertexBuffer();
                 case 22: return readWorld();
+                case 255: return readExternalReference(objEnd);
                 default:
                     pos = objEnd;
                     return null;
             }
+        }
+
+        private Object3D readExternalReference(int objEnd) {
+            int start = pos;
+            int endStr = start;
+            while (endStr < objEnd && buf[endStr] != 0) endStr++;
+            pos = objEnd;
+            String uri = new String(buf, start, endStr - start);
+            if (uri.length() > 0) {
+                Object3D[] ext = Loader.load(uri);
+                if (ext != null && ext.length > 0 && ext[0] != null) {
+                    return ext[0];
+                }
+            }
+            return new Image2D(Image2D.RGBA, 1, 1);
         }
 
         private AnimationController readAnimationController() {

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### M3G 1.1 & ARM9 Performance
+- Implemented full M3G 1.1 scene graph & ray-picking support: `RayIntersection`, local-space Möller–Trumbore `Group.pick()` with cached per-mesh AABB culling, `Object3D/Group/World.find(int)`, `Mesh/Group.duplicate()`, `Light.getIntensity()`, and `Loader.load(String)` via `PakResources` with `ExternalReference` (`case 255`).
+- Upgraded `Transformable` to unit quaternion orientation with direct matrix construction, `compositeDirty` caching, and identity-parent zero-copy traversal in `Graphics3D`.
+- Fixed M3G `Material.isVertexColorTrackingEnabled()` handling (ignoring editor default vertex colors when disabled) and light intensity scaling in `Graphics3D`.
+- Added lossless M3G rasterizer fast paths in `midp_m3g.cpp`: white-modulate bypass, `fast_path == 6` (PoT 8-bit alpha with Z-write), `fast_path == 7` (PoT `MODULATE` with flat-span & Gouraud paths), redundant Z-buffer double-clear elimination, and adaptive 60 Hz frame pacing in `MidpRuntime` (`16 - elapsed`).
+- Verified **S.T.A.L.K.E.R. Mobile HD** (`320×240`, `512×512 RGBA` textures) on real BittBoy PocketGo v1 at **34.6 FPS** (`720 MHz`, `6.4 MB VmRSS`).
+
 ## v0.1.0 — Initial Public Release
 
 ### AOT Pipeline & Tooling

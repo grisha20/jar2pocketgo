@@ -29,6 +29,8 @@ public final class Graphics3D {
     private final Transform scratchLocal = new Transform();
     private final Transform[] nodeStack = new Transform[32];
     private int nodeDepth;
+    private int[] matColorBuf;
+    private boolean depthClean;
 
     private boolean lightingActive;
     private int ambientR, ambientG, ambientB;
@@ -58,12 +60,14 @@ public final class Graphics3D {
         this.vpH = st[6] > 0 ? st[6] : 320;
 
         Native3DBridge.bindTarget(this.targetHandle, 0, depthBuffer ? 1 : 0, 0);
+        this.depthClean = depthBuffer;
         Native3DBridge.setViewport(this.vpX, this.vpY, this.vpW, this.vpH);
     }
 
     public void releaseTarget() {
         this.boundTarget = null;
         this.targetHandle = -1;
+        this.depthClean = false;
     }
 
     public Object getTarget() {
@@ -94,8 +98,12 @@ public final class Graphics3D {
         if (targetHandle < 0) return;
         int clearColor = (background == null || background.isColorClearEnabled()) ? 1 : 0;
         int clearDepth = (background == null || background.isDepthClearEnabled()) ? 1 : 0;
+        if (clearDepth != 0 && depthClean) clearDepth = 0;
         int argb = (background != null) ? background.getColor() : 0xFF000000;
-        Native3DBridge.bindTarget(targetHandle, clearColor, clearDepth, argb);
+        if (clearColor != 0 || clearDepth != 0) {
+            Native3DBridge.bindTarget(targetHandle, clearColor, clearDepth, argb);
+            if (clearDepth != 0) depthClean = true;
+        }
     }
 
     public void setCamera(Camera camera, Transform transform) {
@@ -130,10 +138,12 @@ public final class Graphics3D {
     public int addLight(Light light, Transform transform) {
         if (light == null) throw new NullPointerException();
         lightingActive = true;
+        float inten = light.getIntensity();
+        if (inten < 0.0f) inten = 0.0f;
         int rgb = light.getColor();
-        int r = (rgb >> 16) & 0xFF;
-        int g = (rgb >> 8) & 0xFF;
-        int b = rgb & 0xFF;
+        int r = clamp255((int) (((rgb >> 16) & 0xFF) * inten));
+        int g = clamp255((int) (((rgb >> 8) & 0xFF) * inten));
+        int b = clamp255((int) ((rgb & 0xFF) * inten));
         if (light.getMode() == Light.AMBIENT) {
             ambientR = clamp255(ambientR + r);
             ambientG = clamp255(ambientG + g);
@@ -175,10 +185,15 @@ public final class Graphics3D {
             setCamera(cam, camWorld);
         }
         resetLights();
-        collectLights(world, world, new Transform());
-        Transform rootXf = new Transform();
-        world.getCompositeTransform(rootXf);
-        renderChildren(world, rootXf);
+        Transform lightRoot = borrowNodeTransform();
+        try {
+            lightRoot.setIdentity();
+            collectLights(world, world, lightRoot);
+        } finally {
+            nodeDepth--;
+        }
+        Transform rootXf = world.internalCompositeTransform();
+        renderChildren(world, rootXf.isIdentity() ? null : rootXf);
     }
 
     private Transform borrowNodeTransform() {
@@ -196,17 +211,20 @@ public final class Graphics3D {
 
     public void render(Node node, Transform transform) {
         if (node == null || !node.isRenderingEnabled() || targetHandle < 0) return;
-        scratchLocal.setIdentity();
-        node.getCompositeTransform(scratchLocal);
-        Transform acc = borrowNodeTransform();
+        Transform loc = node.internalCompositeTransform();
+        Transform acc;
+        boolean borrowed = false;
+        if (transform == null || transform.isIdentity()) {
+            acc = loc;
+        } else if (loc.isIdentity()) {
+            acc = transform;
+        } else {
+            acc = borrowNodeTransform();
+            borrowed = true;
+            acc.set(transform);
+            acc.postMultiply(loc);
+        }
         try {
-            if (transform != null) {
-                acc.set(transform);
-                acc.postMultiply(scratchLocal);
-            } else {
-                acc.set(scratchLocal);
-            }
-
             if (node instanceof Mesh) {
                 Mesh mesh = (Mesh) node;
                 VertexBuffer vb = mesh.getVertexBuffer();
@@ -220,7 +238,7 @@ public final class Graphics3D {
                 renderChildren((Group) node, acc);
             }
         } finally {
-            nodeDepth--;
+            if (borrowed) nodeDepth--;
         }
     }
 
@@ -329,6 +347,8 @@ public final class Graphics3D {
         int zTest = 1;
         int zWrite = 1;
         boolean needLighting = false;
+        boolean ignoreVertexColors = false;
+        int matDiffuseColor = 0xFFFFFFFF;
         short[] normsQ14 = null;
 
         if (appearance != null) {
@@ -358,24 +378,46 @@ public final class Graphics3D {
                 else cullMode = (pm.getWinding() == PolygonMode.WINDING_CW) ? 1 : 0;
             }
             Material mat = appearance.getMaterial();
-            if (mat != null && lightingActive) {
-                normsQ14 = vertices.flattenNormalsQ14();
-                if (normsQ14 != null) {
-                    needLighting = true;
-                    if (texHandle != 0 && texBlendAllowsModulate(appearance.getTexture(0))) {
-                        blendMode = 2;
+            if (mat != null) {
+                if (!mat.isVertexColorTrackingEnabled()) {
+                    ignoreVertexColors = true;
+                    matDiffuseColor = mat.getColor(Material.DIFFUSE);
+                }
+                if (lightingActive) {
+                    normsQ14 = vertices.flattenNormalsQ14();
+                    if (normsQ14 != null) {
+                        needLighting = true;
+                        if (blendMode != 1 && texHandle != 0 && texBlendAllowsModulate(appearance.getTexture(0))) {
+                            blendMode = 2;
+                        }
                     }
                 }
             }
         }
 
         int[] uvQ16 = (texHandle != 0) ? vertices.flattenUvQ16(0) : null;
-        int[] colors = vertices.flattenColorsArgb();
+        int[] colors;
+        if (ignoreVertexColors) {
+            if ((matDiffuseColor & 0x00FFFFFF) == 0x00FFFFFF) {
+                colors = null;
+            } else {
+                if (matColorBuf == null || matColorBuf.length < vCount) {
+                    matColorBuf = new int[vCount];
+                }
+                for (int i = 0; i < vCount; i++) {
+                    matColorBuf[i] = matDiffuseColor;
+                }
+                colors = matColorBuf;
+            }
+        } else {
+            colors = vertices.flattenColorsArgb();
+        }
         if (!needLighting) {
             normsQ14 = null;
         }
 
         int[] modelQ16 = (transform != null) ? transform.toQ16() : IDENTITY_Q16;
+        if (zWrite != 0) depthClean = false;
         Native3DBridge.drawTriangles(
             Address.ofData(modelQ16),
             Address.ofData(posQ16), vCount,
@@ -392,18 +434,27 @@ public final class Graphics3D {
     }
 
     private void collectLights(Node node, Node root, Transform acc) {
-        Transform cur = new Transform(acc);
-        Transform loc = new Transform();
-        node.getCompositeTransform(loc);
-        cur.postMultiply(loc);
-        if (node instanceof Light) {
-            addLight((Light) node, cur);
-        } else if (node instanceof Group) {
-            Group g = (Group) node;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                Node child = g.getChild(i);
-                if (child != null) collectLights(child, root, cur);
+        if (!(node instanceof Light) && !(node instanceof Group)) return;
+        scratchLocal.setIdentity();
+        node.getCompositeTransform(scratchLocal);
+        Transform cur = borrowNodeTransform();
+        try {
+            cur.set(acc);
+            cur.postMultiply(scratchLocal);
+            if (node instanceof Light) {
+                addLight((Light) node, cur);
+            } else {
+                Group g = (Group) node;
+                int count = g.getChildCount();
+                for (int i = 0; i < count; i++) {
+                    Node child = g.getChild(i);
+                    if (child != null && (child instanceof Light || child instanceof Group)) {
+                        collectLights(child, root, cur);
+                    }
+                }
             }
+        } finally {
+            nodeDepth--;
         }
     }
 

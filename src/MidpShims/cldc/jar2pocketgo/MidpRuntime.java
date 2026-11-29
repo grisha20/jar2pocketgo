@@ -118,15 +118,23 @@ public final class MidpRuntime {
         }
 
         while (running) {
+            long frameStart = System.currentTimeMillis();
             NativeBridge.logOnce(12, "step: before pumpOnce");
             pumpOnce();
             NativeBridge.logOnce(13, "step: after pumpOnce");
             if (!running) break;
-            try {
-                Thread.sleep(16);
+            long elapsed = System.currentTimeMillis() - frameStart;
+            long remain = 16L - elapsed;
+            if (remain > 0L) {
+                try {
+                    Thread.sleep(remain);
+                    NativeBridge.logOnce(14, "step: after sleep16");
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+            } else {
+                Thread.yield();
                 NativeBridge.logOnce(14, "step: after sleep16");
-            } catch (InterruptedException ignored) {
-                break;
             }
         }
 

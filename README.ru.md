@@ -43,6 +43,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 | Игра | Движок / API | Экран | Результат | Примечания |
 | :--- | :--- | :--- | :--- | :--- |
+| **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, `ae-mods` HD) | 320×240 | **34.6 FPS на PocketGo v1** | Замер на реальной консоли (`720 МГц`, `6.4 МБ VmRSS`, текстуры `512×512 RGBA`); даже на `408 МГц` — `21–24 FPS` |
 | **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS на PocketGo v1** | Замер на реальной консоли (`clock=702` в ярлыке `gmenu2x`); до оптимизаций было `28–33 FPS` |
 | **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` сцен) | 320×240 | Проверено на host (`103–111 FPS`), ELF собран | Полный бинарный `.m3g` `Loader` + автосинтез заглушек вырезанных онлайн-классов |
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` сцены) | 320×240 | Проверено на host (`~111 FPS`), ELF собран | Собирается с первой попытки без правок |
@@ -52,15 +53,15 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **FIFA 11** | MIDP 2.0 / LCDUI | 320×240 | Проверено на host (`~62–64 FPS`), ELF собран | Переназначены клавиши в `game.cfg` (`Y=48`, `R1=42`) |
 | **Тест-сьют (`01`–`07`)** | `gfx`, `input-threads`, `rms-pak`, `nokia-ui`, `forms-audio`, `m3g-3d`, `mascot-3d` | 240×320 | **7/7 PASS** (`host` и `miyoo`) | Автопроверка 2D, потоков/GC, `PAK0`/`RMS0`, M3G и Mascot Capsule |
 
-### Скриншоты (`--target host`)
+### Скриншоты
 
-| Rally Master Pro 3D | Deep 3D | Fly & Destroy 3D |
+| S.T.A.L.K.E.R. Mobile HD (PocketGo v1) | Rally Master Pro 3D | Deep 3D |
 | :---: | :---: | :---: |
-| ![Rally Master Pro 3D](docs/media/rally_master_pro.png) | ![Deep 3D](docs/media/deep_3d.png) | ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) |
+| ![S.T.A.L.K.E.R. Mobile HD](docs/media/stalker_hd.png) | ![Rally Master Pro 3D](docs/media/rally_master_pro.png) | ![Deep 3D](docs/media/deep_3d.png) |
 
-| Devil May Cry 3D | Asphalt 4 (2D) |
-| :---: | :---: |
-| ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
+| Fly & Destroy 3D | Devil May Cry 3D | Asphalt 4 (2D) |
+| :---: | :---: | :---: |
+| ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) | ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
 
 ---
 
