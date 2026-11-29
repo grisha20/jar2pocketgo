@@ -296,11 +296,18 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
     }
 
     int32_t dz = div_step_q20(static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z), span, inv_s);
-    int32_t cur_z = L->z + static_cast<int32_t>(static_cast<int64_t>(pre) * dz);
+    int32_t cur_z = L->z;
     int32_t du = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u), span, inv_s) : 0;
     int32_t dv = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v), span, inv_s) : 0;
-    int32_t cur_u = rp.has_tex ? (L->u + static_cast<int32_t>(static_cast<int64_t>(pre) * du)) : 0;
-    int32_t cur_v = rp.has_tex ? (L->v + static_cast<int32_t>(static_cast<int64_t>(pre) * dv)) : 0;
+    int32_t cur_u = rp.has_tex ? L->u : 0;
+    int32_t cur_v = rp.has_tex ? L->v : 0;
+    if (pre > 0) {
+        cur_z += static_cast<int32_t>(static_cast<int64_t>(pre) * dz);
+        if (rp.has_tex) {
+            cur_u += static_cast<int32_t>(static_cast<int64_t>(pre) * du);
+            cur_v += static_cast<int32_t>(static_cast<int64_t>(pre) * dv);
+        }
+    }
 
     uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
 
@@ -313,8 +320,9 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
         int32_t count = x_end - x_start + 1;
+        if (cur_z < 0) cur_z = 0;
         while (count--) {
-            uint16_t zval = cur_z <= 0 ? 0u : static_cast<uint16_t>(cur_z >> 8);
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
                 uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
                 uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
@@ -868,6 +876,7 @@ void midp_3d_draw_triangles(
     rp.need_rgb = !rp.has_tex || (blend_mode == MIDP_3D_BLEND_MODULATE);
     rp.z_test = (z_test != 0);
     rp.z_write = (z_write != 0);
+    const bool has_soft_alpha = rp.has_tex && rp.tex_alpha && (tex->alpha_mode == MIDP_ALPHA_8BIT);
     rp.fast_path = 0;
     if (rp.tex_pot && !rp.need_rgb &&
         blend_mode != MIDP_3D_BLEND_ADD &&
@@ -877,7 +886,7 @@ void midp_3d_draw_triangles(
             if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
             else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
             else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
-        } else if (blend_mode == MIDP_3D_BLEND_ALPHA) {
+        } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
             if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
         } else if (rp.z_test && rp.z_write && rp.zbuf) {
             rp.fast_path = 2;
