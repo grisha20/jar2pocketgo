@@ -14,6 +14,7 @@ constexpr int32_t RCP_LUT_SIZE = 512;
 constexpr int32_t VCACHE_SIZE = 2048;
 
 uint32_t g_rcp_q20[RCP_LUT_SIZE];
+uint16_t g_inv_q15[256];
 bool g_rcp_inited = false;
 
 void ensure_rcp_lut() {
@@ -22,7 +23,39 @@ void ensure_rcp_lut() {
     for (int32_t i = 1; i < RCP_LUT_SIZE; i++) {
         g_rcp_q20[i] = (1u << 20) / static_cast<uint32_t>(i);
     }
+    for (uint32_t i = 0; i < 256u; i++) {
+        uint32_t denom = 32768u + (i << 7) + 64u;
+        g_inv_q15[i] = static_cast<uint16_t>((1u << 30) / denom);
+    }
     g_rcp_inited = true;
+}
+
+inline int64_t div_step64_q20(int64_t diff, int32_t denom, uint32_t inv20) {
+    if (denom < RCP_LUT_SIZE) {
+        if (diff > (1LL << 41) || diff < -(1LL << 41)) {
+            return ((diff >> 10) * static_cast<int64_t>(inv20)) >> 10;
+        }
+        return (diff * static_cast<int64_t>(inv20)) >> 20;
+    }
+    return diff / denom;
+}
+
+/* Division-free perspective UV recovery from interpolated (uq, vq, q24) using CLZ + 1 Newton-Raphson step */
+inline void eval_persp_uv(int64_t uq, int64_t vq, int32_t q24, int32_t &out_u, int32_t &out_v) {
+    uint32_t q32 = (q24 > 1) ? static_cast<uint32_t>(q24) : 1u;
+    int lz = __builtin_clz(q32);
+    uint32_t qn = (lz >= 16) ? (q32 << (lz - 16)) : (q32 >> (16 - lz));
+    uint32_t x0 = g_inv_q15[(qn - 32768u) >> 7];
+    uint32_t two_m = (1u << 31) - qn * x0;
+    int64_t inv_qn = static_cast<int64_t>((static_cast<uint64_t>(x0) * two_m) >> 30);
+    int rsh = 30 - lz;
+    if (rsh >= 0) {
+        out_u = static_cast<int32_t>((uq * inv_qn) >> rsh);
+        out_v = static_cast<int32_t>((vq * inv_qn) >> rsh);
+    } else {
+        out_u = static_cast<int32_t>((uq * inv_qn) << (-rsh));
+        out_v = static_cast<int32_t>((vq * inv_qn) << (-rsh));
+    }
 }
 
 inline int32_t mul_rcp20(int64_t diff, uint32_t inv20) {
@@ -48,6 +81,9 @@ struct ClipVert {
 };
 
 struct ScreenVert {
+    int64_t w;          /* positive clip-space W (>= w_near) */
+    int64_t uq, vq;     /* perspective-weighted U*q>>8, V*q>>8 (filled per triangle) */
+    int32_t q24;        /* normalized 1/W in Q24 (256..16777216) */
     int32_t sx, sy;     /* integer screen coords */
     int32_t z16;        /* clamped 16..65519 depth */
     int32_t u_q16;
@@ -57,6 +93,9 @@ struct ScreenVert {
 };
 
 struct EdgeDDA {
+    int64_t uq, duq;
+    int64_t vq, dvq;
+    int32_t q24, dq24;
     int32_t x, dx;      /* Q16.16 */
     int32_t z, dz;      /* Q16.8 */
     int32_t u, du;      /* Q16.16 */
@@ -142,7 +181,7 @@ inline uint16_t scale_rgb565_a8(uint16_t c, uint8_t a) {
 }
 
 inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
-                      int32_t dy, bool has_tex, bool need_rgb) {
+                      int32_t dy, bool has_tex, bool persp, bool need_rgb) {
     uint32_t inv = (dy < RCP_LUT_SIZE) ? g_rcp_q20[dy] : 0u;
     e.x = a.sx << 16;
     e.z = a.z16 << 8;
@@ -153,13 +192,25 @@ inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
         e.dx = static_cast<int32_t>((static_cast<int64_t>(b.sx - a.sx) << 16) / dy);
         e.dz = static_cast<int32_t>((static_cast<int64_t>(b.z16 - a.z16) << 8) / dy);
     }
-    if (has_tex) {
+    if (persp) {
+        e.uq = a.uq;
+        e.vq = a.vq;
+        e.q24 = a.q24;
+        e.duq = div_step64_q20(b.uq - a.uq, dy, inv);
+        e.dvq = div_step64_q20(b.vq - a.vq, dy, inv);
+        e.dq24 = div_step_q20(static_cast<int64_t>(b.q24) - static_cast<int64_t>(a.q24), dy, inv);
+        e.u = e.v = e.du = e.dv = 0;
+    } else if (has_tex) {
         e.u = a.u_q16;
         e.v = a.v_q16;
         e.du = div_step_q20(static_cast<int64_t>(b.u_q16) - static_cast<int64_t>(a.u_q16), dy, inv);
         e.dv = div_step_q20(static_cast<int64_t>(b.v_q16) - static_cast<int64_t>(a.v_q16), dy, inv);
+        e.uq = e.vq = e.duq = e.dvq = 0;
+        e.q24 = e.dq24 = 0;
     } else {
         e.u = e.v = e.du = e.dv = 0;
+        e.uq = e.vq = e.duq = e.dvq = 0;
+        e.q24 = e.dq24 = 0;
     }
     if (need_rgb) {
         e.r = static_cast<int32_t>(a.r) << 16;
@@ -180,11 +231,15 @@ inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
     }
 }
 
-inline void edge_advance(EdgeDDA &e, int32_t steps, bool has_tex, bool need_rgb) {
+inline void edge_advance(EdgeDDA &e, int32_t steps, bool has_tex, bool persp, bool need_rgb) {
     if (steps <= 0) return;
     e.x += e.dx * steps;
     e.z += e.dz * steps;
-    if (has_tex) {
+    if (persp) {
+        e.uq += e.duq * steps;
+        e.vq += e.dvq * steps;
+        e.q24 += e.dq24 * steps;
+    } else if (has_tex) {
         e.u += e.du * steps;
         e.v += e.dv * steps;
     }
@@ -195,10 +250,14 @@ inline void edge_advance(EdgeDDA &e, int32_t steps, bool has_tex, bool need_rgb)
     }
 }
 
-inline void edge_step(EdgeDDA &e, bool has_tex, bool need_rgb) {
+inline void edge_step(EdgeDDA &e, bool has_tex, bool persp, bool need_rgb) {
     e.x += e.dx;
     e.z += e.dz;
-    if (has_tex) {
+    if (persp) {
+        e.uq += e.duq;
+        e.vq += e.dvq;
+        e.q24 += e.dq24;
+    } else if (has_tex) {
         e.u += e.du;
         e.v += e.dv;
     }
@@ -229,44 +288,26 @@ struct RasterParams {
     bool need_rgb;
     bool z_test;
     bool z_write;
+    bool inclusive_right;
     int32_t fast_path; /* 0=general, 1=pot_opaque_zrw, 2=pot_alpha_zrw, 3=pot_noz, 4=pot_opaque_zro */
 };
 
-inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, const EdgeDDA &eb) {
-    int32_t lx = ea.x >> 16;
-    int32_t rx = eb.x >> 16;
-    const EdgeDDA *L = &ea;
-    const EdgeDDA *R = &eb;
-    if (lx > rx) {
-        int32_t tx = lx; lx = rx; rx = tx;
-        L = &eb;
-        R = &ea;
-    }
-    int32_t span = rx - lx;
-    if (span <= 0) return;
-
-    int32_t x_start = lx < rp.cx0 ? rp.cx0 : lx;
-    int32_t x_end = (rx > rp.cx1 ? rp.cx1 : rx) - 1;
-    if (x_start > x_end) return;
-
-    int32_t pre = x_start - lx;
-    uint32_t inv_s = (span < RCP_LUT_SIZE) ? g_rcp_q20[span] : 0u;
-
-    uint16_t *fb_row = rp.dst->rgb565 + static_cast<size_t>(y) * static_cast<size_t>(rp.dst->width);
+inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
+                              int32_t x_start, int32_t count,
+                              int32_t cur_z, int32_t dz,
+                              int32_t cur_u, int32_t du, int32_t cur_v, int32_t dv,
+                              bool flat_rgb, int32_t cur_r, int32_t dr,
+                              int32_t cur_g, int32_t dg, int32_t cur_b, int32_t db) {
+    if (count <= 0) return;
 
     if (rp.fast_path == 3) {
         /* PoT opaque texture, no Z-test, no Z-write (e.g. skybox): 32-bit write coalescing */
-        int32_t du = div_step_q20(static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u), span, inv_s);
-        int32_t dv = div_step_q20(static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v), span, inv_s);
-        int32_t cur_u = L->u + pre * du;
-        int32_t cur_v = L->v + pre * dv;
         const uint16_t *tex_px = rp.tex_px;
         const uint32_t w_mask = rp.w_mask;
         const uint32_t h_mask = rp.h_mask;
         const int32_t w_shift = rp.w_shift;
 
         uint16_t *p = fb_row + x_start;
-        int32_t count = x_end - x_start + 1;
         if (count > 0 && (reinterpret_cast<uintptr_t>(p) & 2u)) {
             uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
             uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
@@ -295,22 +336,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         return;
     }
 
-    int32_t dz = div_step_q20(static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z), span, inv_s);
-    int32_t cur_z = L->z;
-    int32_t du = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u), span, inv_s) : 0;
-    int32_t dv = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v), span, inv_s) : 0;
-    int32_t cur_u = rp.has_tex ? L->u : 0;
-    int32_t cur_v = rp.has_tex ? L->v : 0;
-    if (pre > 0) {
-        cur_z += static_cast<int32_t>(static_cast<int64_t>(pre) * dz);
-        if (rp.has_tex) {
-            cur_u += static_cast<int32_t>(static_cast<int64_t>(pre) * du);
-            cur_v += static_cast<int32_t>(static_cast<int64_t>(pre) * dv);
-        }
-    }
-
-    uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
-
     if (rp.fast_path == 1 && zb_row) {
         /* PoT opaque texture, Z-test + Z-write */
         const uint16_t *tex_px = rp.tex_px;
@@ -319,7 +344,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
-        int32_t count = x_end - x_start + 1;
         if (cur_z < 0) cur_z = 0;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
@@ -344,7 +368,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
-        int32_t count = x_end - x_start + 1;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
@@ -370,7 +393,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
-        int32_t count = x_end - x_start + 1;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
@@ -393,7 +415,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
-        int32_t count = x_end - x_start + 1;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
@@ -422,7 +443,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
-        int32_t count = x_end - x_start + 1;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
@@ -452,11 +472,10 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
-        int32_t count = x_end - x_start + 1;
-        if (L->r == R->r && L->g == R->g && L->b == R->b) {
-            uint32_t cr = static_cast<uint32_t>(L->r >> 16);
-            uint32_t cg = static_cast<uint32_t>(L->g >> 16);
-            uint32_t cb = static_cast<uint32_t>(L->b >> 16);
+        if (flat_rgb) {
+            uint32_t cr = static_cast<uint32_t>(cur_r < 0 ? 0 : (cur_r > 65280 ? 255 : (cur_r >> 8)));
+            uint32_t cg = static_cast<uint32_t>(cur_g < 0 ? 0 : (cur_g > 65280 ? 255 : (cur_g >> 8)));
+            uint32_t cb = static_cast<uint32_t>(cur_b < 0 ? 0 : (cur_b > 65280 ? 255 : (cur_b >> 8)));
             if ((cr & cg & cb) >= 255u) {
                 while (count--) {
                     uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
@@ -488,12 +507,6 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
             }
             return;
         }
-        int32_t dr = div_step_q20((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8, span, inv_s);
-        int32_t dg = div_step_q20((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8, span, inv_s);
-        int32_t db = div_step_q20((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8, span, inv_s);
-        int32_t cur_r = (L->r >> 8) + pre * dr;
-        int32_t cur_g = (L->g >> 8) + pre * dg;
-        int32_t cur_b = (L->b >> 8) + pre * db;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
@@ -519,13 +532,7 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
         return;
     }
 
-    int32_t dr = rp.need_rgb ? div_step_q20((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8, span, inv_s) : 0;
-    int32_t dg = rp.need_rgb ? div_step_q20((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8, span, inv_s) : 0;
-    int32_t db = rp.need_rgb ? div_step_q20((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8, span, inv_s) : 0;
-    int32_t cur_r = (L->r >> 8) + pre * dr;
-    int32_t cur_g = (L->g >> 8) + pre * dg;
-    int32_t cur_b = (L->b >> 8) + pre * db;
-
+    int32_t x_end = x_start + count - 1;
     for (int32_t x = x_start; x <= x_end; x++) {
         int32_t zi = cur_z >> 8;
         uint16_t zval = static_cast<uint16_t>(zi < 0 ? 0 : (zi > 65535 ? 65535 : zi));
@@ -622,6 +629,123 @@ inline void raster_span(const RasterParams &rp, int32_t y, const EdgeDDA &ea, co
     }
 }
 
+inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, const EdgeDDA &ea, const EdgeDDA &eb) {
+    int32_t lx = ea.x >> 16;
+    int32_t rx = eb.x >> 16;
+    const EdgeDDA *L = &ea;
+    const EdgeDDA *R = &eb;
+    if (lx > rx) {
+        int32_t tx = lx; lx = rx; rx = tx;
+        L = &eb;
+        R = &ea;
+    }
+    int32_t span = rx - lx;
+    if (span <= 0) return;
+
+    int32_t x_start = lx < rp.cx0 ? rp.cx0 : lx;
+    int32_t x_end = rp.inclusive_right
+        ? (rx >= rp.cx1 ? rp.cx1 - 1 : rx)
+        : ((rx > rp.cx1 ? rp.cx1 : rx) - 1);
+    if (x_start > x_end) return;
+
+    int32_t pre = x_start - lx;
+    uint32_t inv_s = (span < RCP_LUT_SIZE) ? g_rcp_q20[span] : 0u;
+
+    uint16_t *fb_row = rp.dst->rgb565 + static_cast<size_t>(y) * static_cast<size_t>(rp.dst->width);
+    uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
+
+    int32_t dz = (rp.fast_path == 3) ? 0 : div_step_q20(static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z), span, inv_s);
+    int32_t cur_z = L->z + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(pre) * dz) : 0);
+
+    bool flat_rgb = !rp.need_rgb || (L->r == R->r && L->g == R->g && L->b == R->b);
+    int32_t dr = flat_rgb ? 0 : div_step_q20((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8, span, inv_s);
+    int32_t dg = flat_rgb ? 0 : div_step_q20((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8, span, inv_s);
+    int32_t db = flat_rgb ? 0 : div_step_q20((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8, span, inv_s);
+    int32_t cur_r = rp.need_rgb ? ((L->r >> 8) + pre * dr) : 65280;
+    int32_t cur_g = rp.need_rgb ? ((L->g >> 8) + pre * dg) : 65280;
+    int32_t cur_b = rp.need_rgb ? ((L->b >> 8) + pre * db) : 65280;
+
+    int32_t rem = x_end - x_start + 1;
+    if (persp_shift == 0) {
+        int32_t du = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u), span, inv_s) : 0;
+        int32_t dv = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v), span, inv_s) : 0;
+        int32_t cur_u = rp.has_tex ? (L->u + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(pre) * du) : 0)) : 0;
+        int32_t cur_v = rp.has_tex ? (L->v + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(pre) * dv) : 0)) : 0;
+        draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, cur_z, dz, cur_u, du, cur_v, dv,
+                          flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+        return;
+    }
+
+    /* Quake-style 16/32-pixel perspective-correct subspans (division-free via CLZ + Newton-Raphson) */
+    int64_t duq = div_step64_q20(R->uq - L->uq, span, inv_s);
+    int64_t dvq = div_step64_q20(R->vq - L->vq, span, inv_s);
+    int32_t dq24 = div_step_q20(static_cast<int64_t>(R->q24) - static_cast<int64_t>(L->q24), span, inv_s);
+    int64_t cur_uq = L->uq + (pre > 0 ? duq * pre : 0);
+    int64_t cur_vq = L->vq + (pre > 0 ? dvq * pre : 0);
+    int32_t cur_q24 = L->q24 + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(dq24) * pre) : 0);
+
+    int32_t u0, v0;
+    eval_persp_uv(cur_uq, cur_vq, cur_q24, u0, v0);
+
+    int32_t x = x_start;
+    const int32_t step = 1 << persp_shift;
+    const int64_t duq_s = duq << persp_shift;
+    const int64_t dvq_s = dvq << persp_shift;
+    const int32_t dq24_s = dq24 << persp_shift;
+    while (rem >= step) {
+        cur_uq += duq_s;
+        cur_vq += dvq_s;
+        cur_q24 += dq24_s;
+        int32_t u1, v1;
+        eval_persp_uv(cur_uq, cur_vq, cur_q24, u1, v1);
+        int32_t du_diff = u1 - u0;
+        int32_t dv_diff = v1 - v0;
+        int32_t du_sub = (du_diff >= 0) ? (du_diff >> persp_shift) : -((-du_diff) >> persp_shift);
+        int32_t dv_sub = (dv_diff >= 0) ? (dv_diff >> persp_shift) : -((-dv_diff) >> persp_shift);
+        draw_affine_chunk(rp, fb_row, zb_row, x, step, cur_z, dz, u0, du_sub, v0, dv_sub,
+                          flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+        u0 = u1;
+        v0 = v1;
+        x += step;
+        rem -= step;
+        cur_z += dz << persp_shift;
+        if (!flat_rgb) {
+            cur_r += dr << persp_shift;
+            cur_g += dg << persp_shift;
+            cur_b += db << persp_shift;
+        }
+    }
+    if (rem > 0) {
+        cur_uq += duq * rem;
+        cur_vq += dvq * rem;
+        cur_q24 += dq24 * rem;
+        int32_t u1, v1;
+        eval_persp_uv(cur_uq, cur_vq, cur_q24, u1, v1);
+        uint32_t inv_rem = g_rcp_q20[rem];
+        int32_t du_sub = mul_rcp20(static_cast<int64_t>(u1) - static_cast<int64_t>(u0), inv_rem);
+        int32_t dv_sub = mul_rcp20(static_cast<int64_t>(v1) - static_cast<int64_t>(v0), inv_rem);
+        draw_affine_chunk(rp, fb_row, zb_row, x, rem, cur_z, dz, u0, du_sub, v0, dv_sub,
+                          flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+    }
+}
+
+inline int32_t calc_norm_q(int64_t w, int shift, int lshift) {
+    int64_t wn = (shift > 0) ? (w >> shift) : (w << lshift);
+    if (wn < 16384LL) wn = 16384LL;
+    if (wn >= (1LL << 30)) return 1;
+    uint32_t w32 = static_cast<uint32_t>(wn);
+    int lz = __builtin_clz(w32);
+    uint32_t qn = (lz >= 16) ? (w32 << (lz - 16)) : (w32 >> (16 - lz));
+    uint32_t x0 = g_inv_q15[(qn - 32768u) >> 7];
+    uint32_t two_m = (1u << 31) - qn * x0;
+    uint32_t inv_qn = static_cast<uint32_t>((static_cast<uint64_t>(x0) * two_m) >> 30);
+    int rsh = 16 - lz;
+    uint32_t q = (rsh >= 0) ? (inv_qn >> rsh) : (inv_qn << (-rsh));
+    if (q < 1u) q = 1u;
+    if (q > 65536u) q = 65536u;
+    return static_cast<int32_t>(q);
+}
+
 void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
                      ScreenVert v0, ScreenVert v1, ScreenVert v2) {
     if (v0.sy > v1.sy) { ScreenVert t = v0; v0 = v1; v1 = t; }
@@ -635,8 +759,45 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
     int32_t y_end = v2.sy > cy1 ? cy1 : v2.sy;
     if (y_start >= y_end) return;
 
+    int64_t w_min = v0.w;
+    if (v1.w < w_min) w_min = v1.w;
+    if (v2.w < w_min) w_min = v2.w;
+    int64_t w_max = v0.w;
+    if (v1.w > w_max) w_max = v1.w;
+    if (v2.w > w_max) w_max = v2.w;
+
+    int32_t persp_shift = 0;
+    if (rp.has_tex && (w_min > 0) && ((w_max - w_min) > (w_min >> 3))) {
+        /* Steep depth gradients (>= 2x) use 16px subspans; moderate slopes use 32px subspans */
+        persp_shift = (w_max >= (w_min << 1)) ? 4 : 5;
+    }
+    bool persp = (persp_shift != 0);
+    if (persp) {
+        int shift = 0;
+        int64_t wm = w_min;
+        while (wm >= 32768LL) { wm >>= 1; shift++; }
+        int lshift = 0;
+        while (wm < 16384LL) { wm <<= 1; lshift++; }
+
+        int32_t q0 = calc_norm_q(v0.w, shift, lshift);
+        int32_t q1 = calc_norm_q(v1.w, shift, lshift);
+        int32_t q2 = calc_norm_q(v2.w, shift, lshift);
+
+        v0.q24 = q0 << 8;
+        v0.uq = (static_cast<int64_t>(v0.u_q16) * q0) >> 8;
+        v0.vq = (static_cast<int64_t>(v0.v_q16) * q0) >> 8;
+
+        v1.q24 = q1 << 8;
+        v1.uq = (static_cast<int64_t>(v1.u_q16) * q1) >> 8;
+        v1.vq = (static_cast<int64_t>(v1.v_q16) * q1) >> 8;
+
+        v2.q24 = q2 << 8;
+        v2.uq = (static_cast<int64_t>(v2.u_q16) * q2) >> 8;
+        v2.vq = (static_cast<int64_t>(v2.v_q16) * q2) >> 8;
+    }
+
     EdgeDDA long_edge;
-    edge_init(long_edge, v0, v2, total_h, rp.has_tex, rp.need_rgb);
+    edge_init(long_edge, v0, v2, total_h, rp.has_tex, persp, rp.need_rgb);
 
     int32_t h1 = v1.sy - v0.sy;
     int32_t h2 = v2.sy - v1.sy;
@@ -645,16 +806,16 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
     if (h1 > 0 && y_start < v1.sy) {
         int32_t y_hi_end = v1.sy < y_end ? v1.sy : y_end;
         EdgeDDA upper_edge;
-        edge_init(upper_edge, v0, v1, h1, rp.has_tex, rp.need_rgb);
+        edge_init(upper_edge, v0, v1, h1, rp.has_tex, persp, rp.need_rgb);
         int32_t skip = y_start - v0.sy;
         if (skip > 0) {
-            edge_advance(long_edge, skip, rp.has_tex, rp.need_rgb);
-            edge_advance(upper_edge, skip, rp.has_tex, rp.need_rgb);
+            edge_advance(long_edge, skip, rp.has_tex, persp, rp.need_rgb);
+            edge_advance(upper_edge, skip, rp.has_tex, persp, rp.need_rgb);
         }
         for (int32_t y = y_start; y < y_hi_end; y++) {
-            raster_span(rp, y, long_edge, upper_edge);
-            edge_step(long_edge, rp.has_tex, rp.need_rgb);
-            edge_step(upper_edge, rp.has_tex, rp.need_rgb);
+            raster_span(rp, y, persp_shift, long_edge, upper_edge);
+            edge_step(long_edge, rp.has_tex, persp, rp.need_rgb);
+            edge_step(upper_edge, rp.has_tex, persp, rp.need_rgb);
         }
         ran_upper = true;
     }
@@ -662,15 +823,15 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
     int32_t y_lo_start = ran_upper ? v1.sy : (y_start > v1.sy ? y_start : v1.sy);
     if (h2 > 0 && y_lo_start < y_end) {
         EdgeDDA lower_edge;
-        edge_init(lower_edge, v1, v2, h2, rp.has_tex, rp.need_rgb);
+        edge_init(lower_edge, v1, v2, h2, rp.has_tex, persp, rp.need_rgb);
         if (!ran_upper) {
-            edge_advance(long_edge, y_lo_start - v0.sy, rp.has_tex, rp.need_rgb);
+            edge_advance(long_edge, y_lo_start - v0.sy, rp.has_tex, persp, rp.need_rgb);
         }
-        edge_advance(lower_edge, y_lo_start - v1.sy, rp.has_tex, rp.need_rgb);
+        edge_advance(lower_edge, y_lo_start - v1.sy, rp.has_tex, persp, rp.need_rgb);
         for (int32_t y = y_lo_start; y < y_end; y++) {
-            raster_span(rp, y, long_edge, lower_edge);
-            edge_step(long_edge, rp.has_tex, rp.need_rgb);
-            edge_step(lower_edge, rp.has_tex, rp.need_rgb);
+            raster_span(rp, y, persp_shift, long_edge, lower_edge);
+            edge_step(long_edge, rp.has_tex, persp, rp.need_rgb);
+            edge_step(lower_edge, rp.has_tex, persp, rp.need_rgb);
         }
     }
 }
@@ -695,6 +856,9 @@ struct TransformCtx {
 };
 
 inline void project_clip_to_screen(const TransformCtx &tc, Vec4 c, ScreenVert &sv) {
+    sv.w = c.w;
+    sv.uq = sv.vq = 0;
+    sv.q24 = 0;
     while (c.w > 0x3FFFFFFFLL) {
         c.x >>= 1; c.y >>= 1; c.z >>= 1; c.w >>= 1;
     }
@@ -777,6 +941,8 @@ inline ScreenVert transform_vertex(const TransformCtx &tc, uint16_t vi) {
     Vec4 c = mat4_xform(tc.mvp, p[0], p[1], p[2]);
     if (c.w < tc.w_near) {
         sv.clipped = 1;
+        sv.w = sv.uq = sv.vq = 0;
+        sv.q24 = 0;
         sv.sx = sv.sy = sv.z16 = sv.u_q16 = sv.v_q16 = 0;
         sv.r = sv.g = sv.b = 255;
         return sv;
@@ -834,21 +1000,21 @@ void clip_and_raster_near(const TransformCtx &tc, const RasterParams &rp,
             int64_t num = wn - a.c.w;
             int64_t denom = b.c.w - a.c.w;
             if (denom < 0) { num = -num; denom = -denom; }
-            while (num > 0x7FFFFFFFFFFFLL) { num >>= 1; denom >>= 1; }
-            int64_t t_q16 = (denom > 0) ? ((num << 16) / denom) : 0;
-            if (t_q16 < 0) t_q16 = 0;
-            if (t_q16 > Q16_ONE) t_q16 = Q16_ONE;
+            while (num > 0x7FFFFFFFFFLL) { num >>= 1; denom >>= 1; }
+            int64_t t_q24 = (denom > 0) ? ((num << 24) / denom) : 0;
+            if (t_q24 < 0) t_q24 = 0;
+            if (t_q24 > (1LL << 24)) t_q24 = (1LL << 24);
 
             ClipVert iv;
-            iv.c.x = a.c.x + (((b.c.x - a.c.x) * t_q16) >> 16);
-            iv.c.y = a.c.y + (((b.c.y - a.c.y) * t_q16) >> 16);
-            iv.c.z = a.c.z + (((b.c.z - a.c.z) * t_q16) >> 16);
+            iv.c.x = a.c.x + (((b.c.x - a.c.x) * t_q24) >> 24);
+            iv.c.y = a.c.y + (((b.c.y - a.c.y) * t_q24) >> 24);
+            iv.c.z = a.c.z + (((b.c.z - a.c.z) * t_q24) >> 24);
             iv.c.w = wn;
-            iv.u_q16 = a.u_q16 + static_cast<int32_t>((static_cast<int64_t>(b.u_q16 - a.u_q16) * t_q16) >> 16);
-            iv.v_q16 = a.v_q16 + static_cast<int32_t>((static_cast<int64_t>(b.v_q16 - a.v_q16) * t_q16) >> 16);
-            iv.r = static_cast<uint8_t>(a.r + (((static_cast<int32_t>(b.r) - a.r) * static_cast<int32_t>(t_q16)) >> 16));
-            iv.g = static_cast<uint8_t>(a.g + (((static_cast<int32_t>(b.g) - a.g) * static_cast<int32_t>(t_q16)) >> 16));
-            iv.b = static_cast<uint8_t>(a.b + (((static_cast<int32_t>(b.b) - a.b) * static_cast<int32_t>(t_q16)) >> 16));
+            iv.u_q16 = a.u_q16 + static_cast<int32_t>((static_cast<int64_t>(b.u_q16 - a.u_q16) * t_q24) >> 24);
+            iv.v_q16 = a.v_q16 + static_cast<int32_t>((static_cast<int64_t>(b.v_q16 - a.v_q16) * t_q24) >> 24);
+            iv.r = static_cast<uint8_t>(a.r + (((static_cast<int64_t>(b.r) - a.r) * t_q24) >> 24));
+            iv.g = static_cast<uint8_t>(a.g + (((static_cast<int64_t>(b.g) - a.g) * t_q24) >> 24));
+            iv.b = static_cast<uint8_t>(a.b + (((static_cast<int64_t>(b.b) - a.b) * t_q24) >> 24));
             out_v[out_cnt++] = iv;
         }
     }
@@ -988,6 +1154,7 @@ void midp_3d_draw_triangles(
     rp.need_rgb = !rp.has_tex || (blend_mode == MIDP_3D_BLEND_MODULATE);
     rp.z_test = (z_test != 0);
     rp.z_write = (z_write != 0);
+    rp.inclusive_right = (blend_mode == MIDP_3D_BLEND_REPLACE || blend_mode == MIDP_3D_BLEND_MODULATE);
     const bool has_soft_alpha = rp.has_tex && rp.tex_alpha && (tex->alpha_mode == MIDP_ALPHA_8BIT);
     rp.fast_path = 0;
     if (rp.tex_pot &&
@@ -1012,6 +1179,12 @@ void midp_3d_draw_triangles(
     }
 
     int64_t w_near = 256;
+    if (g_ctx.proj[11] < -32768 && g_ctx.proj[14] < 0) {
+        int64_t cam_near = (-static_cast<int64_t>(g_ctx.proj[14])) >> 1;
+        w_near = cam_near >> 1;
+        if (w_near < 1024) w_near = 1024;
+        if (w_near > 16384) w_near = 16384;
+    }
 
     TransformCtx tc;
     tc.mvp = mvp;

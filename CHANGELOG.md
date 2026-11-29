@@ -7,7 +7,8 @@
 - Upgraded `Transformable` to unit quaternion orientation with direct matrix construction, `compositeDirty` caching, and identity-parent zero-copy traversal in `Graphics3D`.
 - Fixed M3G `Material.isVertexColorTrackingEnabled()` handling (ignoring editor default vertex colors when disabled) and light intensity scaling in `Graphics3D`.
 - Added lossless M3G rasterizer fast paths in `midp_m3g.cpp`: white-modulate bypass, `fast_path == 6` (PoT 8-bit alpha with Z-write), `fast_path == 7` (PoT `MODULATE` with flat-span & Gouraud paths), redundant Z-buffer double-clear elimination, and adaptive 60 Hz frame pacing in `MidpRuntime` (`16 - elapsed`).
-- Verified **S.T.A.L.K.E.R. Mobile HD** (`320×240`, `512×512 RGBA` textures) on real BittBoy PocketGo v1 at **34.6 FPS** (`720 MHz`, `6.4 MB VmRSS`).
+- Added division-free Quake-style 16px/32px adaptive subspan perspective correction (`CLZ` + Newton-Raphson `1/W`, adaptive `w_near`, 24-bit near-plane clipping) and opaque `inclusive_right` seam sealing in `midp_m3g.cpp`.
+- Verified **S.T.A.L.K.E.R. Mobile HD** (fan `ae-mods.ru` HD mod, not the original low-res release; `320×240`, `512×512 RGBA` textures) with perspective correction on real BittBoy PocketGo v1 (`720 MHz`, `~6.7 MB VmRSS`): **31–33 FPS average**, **18–19 FPS** in heavy scenes with houses and multiple characters around the campfire (`18–20 FPS` at `408 MHz`).
 
 ## v0.1.0 — Initial Public Release
 

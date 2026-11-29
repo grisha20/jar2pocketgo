@@ -43,7 +43,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 | Game | Engine / API | Screen | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, `ae-mods` HD) | 320×240 | **34.6 FPS on PocketGo v1** | Measured on real hardware (`720 MHz`, `6.4 MB VmRSS`, `512×512 RGBA` textures); `21–24 FPS` even at `408 MHz` |
+| **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, fan HD mod) | 320×240 | **31–33 FPS avg on PocketGo v1** | Fan HD mod (`ae-mods.ru`, **not** the original low-res release; `512×512 RGBA` textures) with 16/32px perspective correction. Real hardware (`720 MHz`, `~6.7 MB VmRSS`): `31–33 FPS` avg, `18–19 FPS` in heavy campfire scenes with houses & NPCs (`18–20 FPS` at `408 MHz`) |
 | **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS on PocketGo v1** | Measured on real hardware (`clock=702` in `gmenu2x` shortcut); `28–33 FPS` before Q20 LUT & vertex cache optimizations |
 | **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` scenes) | 320×240 | Verified on host (`103–111 FPS`), ELF built | Binary `.m3g` `Loader` + synthesized stubs for stripped online classes |
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` scenes) | 320×240 | Verified on host (`~111 FPS`), ELF built | Builds cleanly out of the box |
