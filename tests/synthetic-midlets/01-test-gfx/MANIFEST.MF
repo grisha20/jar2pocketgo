@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+MIDlet-Name: Test Gfx
+MIDlet-Version: 1.0
+MIDlet-Vendor: jar2pocketgo
+MIDlet-Icon: /icon.png
+MIDlet-1: Test Gfx, /icon.png, TestGfxMIDlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1

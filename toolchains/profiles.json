@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "java": {
+    "jdkHome": "C:\\Program Files\\Java\\jdk-27.0.1.0.3",
+    "targetRelease": 8,
+    "teavmCliJar": "toolchains/teavm/teavm-cli.jar",
+    "teavmRuntimeDir": "toolchains/teavm"
+  },
+  "dotnet": {
+    "sdkVersion": "9.0.305",
+    "cliProject": "src/Cli/jar2pocketgo.csproj"
+  },
+  "targets": {
+    "host": {
+      "os": "windows-x86_64",
+      "cc": "../tools/zig-windows-x86_64-0.13.0/zig.exe",
+      "ccArgs": ["cc", "-target", "x86_64-windows", "-std=c99", "-O2", "-Wall", "-Wextra"],
+      "ar": "../tools/zig-windows-x86_64-0.13.0/zig.exe",
+      "arArgs": ["ar", "rcs"],
+      "backend": "win32_dib_headless",
+      "libs": ["-lgdi32", "-luser32", "-lwinmm"]
+    },
+    "miyoo": {
+      "os": "linux-arm926ej-s",
+      "cc": "../tools/zig-windows-x86_64-0.13.0/zig.exe",
+      "ccArgs": [
+        "cc",
+        "-target", "arm-linux-musleabi",
+        "-mcpu=arm926ej_s",
+        "-marm",
+        "-mfloat-abi=soft",
+        "-std=c99",
+        "-O2",
+        "-fomit-frame-pointer",
+        "-fno-common",
+        "-fno-PIC",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-D_GNU_SOURCE=1",
+        "-D_REENTRANT",
+        "-DHAVE_STDINT_H",
+        "-DVERSION_BITTBOY"
+      ],
+      "ar": "../tools/zig-windows-x86_64-0.13.0/zig.exe",
+      "arArgs": ["ar", "rcs"],
+      "ld": "../tools/zig-windows-x86_64-0.13.0/zig.exe",
+      "ldArgs": ["ld.lld", "-m", "armelf_linux_eabi", "-O3", "--gc-sections", "-s"],
+      "sysroot": "../toolchain/miyoo/arm-miyoo-linux-uclibcgnueabi/sysroot",
+      "gccLibDir": "../toolchain/miyoo/lib/gcc/arm-miyoo-linux-uclibcgnueabi/7.3.0",
+      "dynamicLinker": "/lib/ld-uClibc.so.0",
+      "sdlVersion": "1.2.15",
+      "libs": ["-lSDL", "-lpthread", "-lc", "-lm", "-lgcc"]
+    }
+  }
+}

@@ -1,0 +1,132 @@
+# jar2pocketgo
+
+[English](README.md) | **Русский**
+
+AOT-компилятор (Ahead-of-Time), который переводит J2ME-игры (`.jar` / `.jad`) в автономные нативные ARMv5TE ELF-бинарники для портативных консолей на базе **Allwinner F1C100s** под управлением **MiyooCFW 2.0.0-beta** (32 МБ RAM, экран 320×240 RGB565, без FPU и GPU), а также в обычные `.exe` под Windows x86_64 (`--target host`) для быстрой отладки.
+
+## Поддерживаемые устройства
+
+Любые консоли на платформе **Allwinner F1C100s / ARM926EJ-S** с прошивкой **MiyooCFW 2.0.0-beta** (или совместимым окружением MiyooCFW 1.3.3+ / uClibc + SDL 1.2):
+- **BittBoy PocketGo v1** (проверено на реальном железе, MiyooCFW 2.0.0-beta)
+- **BittBoy v3 / v3.5**
+- **PowKiddy Q90 / V90 / Q20 mini**
+
+## Как это работает
+
+Вместо тяжёлой JVM на 32 МБ оперативной памяти `jar2pocketgo` на этапе сборки переводит Java-байткод в C99 и линкует его с целочисленным C/C++ рантаймом:
+
+```
+  game.jar / .jad
+        │
+        ├──► JarSanitizer (патчер байткода на C#: заглушки онлайн/вендорных API, фиксы обфускации)
+        ├──► PakBuilder   (упаковка ресурсов в индексный data.pak [PAK0])
+        │
+        ▼
+  TeaVM 0.14.1 AOT (классы игры + MidpShims -> код на C99)
+        │
+        ├──► --target host  ──► zig cc (x86_64-windows) + Win32 GDI/DIB + WaveOut -> <game>.exe
+        └──► --target miyoo ──► zig cc (arm-linux-musleabi, arm926ej_s, soft-float) + SDL 1.2 -> <game>.elf
+```
+
+### Возможности рантайма
+- **Без JVM:** прямой нативный код ARMv5TE (`-marm`, `-O2`).
+- **Софтверный 3D-растеризатор (`libmidp_3d.a`):** фиксированная точка Q16.16, Z-буфер, аппроксимация `1/w` через `CLZ`, вершинный кэш, DDA-рёбра, Q20-таблицы и быстрые циклы для PoT-текстур.
+- **3D и вендорные API:**
+  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный загрузчик `.m3g` (`Loader` с zlib), `Camera`, `Fog`, ключевая анимация.
+  - **Mascot Capsule v3:** парсер `.mbac` (v2–v5), `.mtra` (v2–v5) `ActionTable` со скелетным скиннингом костей, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`, `BLEND_ADD`, `BLEND_SUB`, backface culling).
+  - **2D и остальное:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + PCM WAV + `playTone`.
+- **Поддержка портретных игр `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `fit` и режим `ROT90` (1:1 во весь экран с автоповоротом крестовины).
+
+---
+
+## Проверенные игры
+
+| Игра | Движок / API | Экран | Результат | Примечания |
+| :--- | :--- | :--- | :--- | :--- |
+| **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS на PocketGo v1** | Замер на реальной консоли (`clock=702` в ярлыке `gmenu2x`); до оптимизаций было `28–33 FPS` |
+| **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` сцен) | 320×240 | Проверено на host (`103–111 FPS`), ELF собран | Полный бинарный `.m3g` `Loader` + автосинтез заглушек вырезанных онлайн-классов |
+| **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` сцены) | 320×240 | Проверено на host (`~111 FPS`), ELF собран | Собирается с первой попытки без правок |
+| **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Проверено на host (`~32 FPS` лимит игры), ELF собран | Полная иерархия костей `.mbac` и таймеры `MidpTimer` |
+| **Devil May Cry 3D** | Mascot Capsule v3 (26 `.mbac`, 16 `.mtra`) | 240×320 | Проверено на host (`18.4 FPS` лимит игры), ELF собран | Скиннинг 123 костей Данте, пополигонные бакеты смешивания, backface culling |
+| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Проверено на host, ELF собран | Увеличен пул изображений (`MIDP_MAX_IMAGES = 8192`) под 1400+ спрайтов |
+| **FIFA 11** | MIDP 2.0 / LCDUI | 320×240 | Проверено на host (`~62–64 FPS`), ELF собран | Переназначены клавиши в `game.cfg` (`Y=48`, `R1=42`) |
+| **Тест-сьют (`01`–`07`)** | `gfx`, `input-threads`, `rms-pak`, `nokia-ui`, `forms-audio`, `m3g-3d`, `mascot-3d` | 240×320 | **7/7 PASS** (`host` и `miyoo`) | Автопроверка 2D, потоков/GC, `PAK0`/`RMS0`, M3G и Mascot Capsule |
+
+### Скриншоты (`--target host`)
+
+| Rally Master Pro 3D | Deep 3D | Fly & Destroy 3D |
+| :---: | :---: | :---: |
+| ![Rally Master Pro 3D](docs/media/rally_master_pro.png) | ![Deep 3D](docs/media/deep_3d.png) | ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) |
+
+| Devil May Cry 3D | Asphalt 4 (2D) |
+| :---: | :---: |
+| ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
+
+---
+
+## Требования и настройка
+
+CLI написан на C# (.NET 9), пути к инструментам задаются в [`toolchains/profiles.json`](toolchains/profiles.json):
+
+1. **.NET SDK 9.0** (`dotnet --version`)
+2. **Java JDK** (проверено на JDK 27 с таргетом `--release 8`; путь `java.jdkHome` в `toolchains/profiles.json`)
+3. **Zig 0.13.0** (`zig.exe` используется как кросс-компилятор C/C++ и линкер `lld` без WSL/Docker) — путь `targets.*.cc` (по умолчанию: `../tools/zig-windows-x86_64-0.13.0/zig.exe`)
+4. **MiyooCFW Toolchain / Sysroot** (`SDL 1.2.15`, `uClibc`, `libgcc.a`) для `--target miyoo` — пути `targets.miyoo.sysroot` и `gccLibDir` (по умолчанию: `../toolchain/miyoo/`)
+
+> TeaVM `0.14.1` и патч `CoroutineTransformation` (`teavm-spi-fix.jar`) уже лежат в `toolchains/teavm/`.
+
+---
+
+## Использование
+
+Запуск из корня репозитория:
+
+```powershell
+# 1. Инспекция .jar (класс запуска, разрешение экрана, API, quirks)
+dotnet run --project src/Cli -- inspect path/to/game.jar
+
+# 2. Сборка под Windows (отладка)
+dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_host --target host --debug-hud
+
+# 3. Сборка под PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF)
+dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_miyoo --target miyoo
+
+# 4. Прогон 7 встроенных тестовых мидлетов
+dotnet run --project src/Cli -- test-suite --target host
+dotnet run --project src/Cli -- test-suite --target miyoo
+```
+
+### Установка на консоль
+
+Скопируйте сгенерированные папки `games/<slug>/` и `gmenu2x/sections/games/<slug>` в корень раздела `main` на SD-карте MiyooCFW. Сохранения (`RecordStore`) создаются рядом с бинарником в виде `rms_<name>.bin`.
+
+### Управление и оверлей
+
+| Комбинация / кнопка | Действие |
+| :--- | :--- |
+| **D-Pad / A / B / X / Y / L1 / R1 / START** | Раскладка J2ME из `game.cfg` (в режиме `ROT90` крестовина поворачивается автоматически) |
+| **`SELECT + L1`** | Оверлей-меню (виртуальная клавиатура `0`–`9`, `*`, `#`, режим масштаба, Debug HUD, выход) |
+| **`SELECT + R1`** | Переключение масштабирования: `FIT` → `CTR` → `ROT90` → `FULL` |
+| **`SELECT + START`** | Быстрый выход в GMenu2X |
+
+---
+
+## Структура проекта
+
+- [`src/Cli/`](src/Cli/) — сборщик на .NET 9 (`JarInspector`, `JarSanitizer`, `PakBuilder`, `BootstrapCodegen`, `BuildPipeline`)
+- [`src/MidpShims/`](src/MidpShims/) — Java-прослойка (`cldc/`, `midp/`, `vendor/`, `m3g/`, `mascotcapsule/`)
+- [`src/Runtime/`](src/Runtime/) — нативный рантайм на C99/C++17 (`core/`, `gfx/`, `input/`, `storage/`, `audio/`, `platform/`, `m3g/`)
+- [`toolchains/`](toolchains/) — `profiles.json`, `quirks.json`, комплект TeaVM `0.14.1`
+- [`tests/synthetic-midlets/`](tests/synthetic-midlets/) — 7 эталонных тест-MIDlet'ов (`01`–`07`)
+- [`docs/`](docs/) — [`PAK0_FORMAT.ru.md`](docs/PAK0_FORMAT.ru.md), [`RUNTIME_API.ru.md`](docs/RUNTIME_API.ru.md), скриншоты
+
+---
+
+## Лицензия
+
+Copyright © 2026 **Grisha Goncharenko**.  
+Распространяется по лицензии **PolyForm Noncommercial License 1.0.0** — разрешено бесплатное личное, исследовательское и некоммерческое использование с обязательным указанием авторства. Полный текст: [`LICENSE`](LICENSE).
+
+Сторонние компоненты в составе тулчейна:
+- **TeaVM 0.14.1** — Apache License 2.0
+- **stb_image.h** — Public Domain / MIT

@@ -1,0 +1,23 @@
+#ifndef MIDP_PLATFORM_MIYOO_H
+#define MIDP_PLATFORM_MIYOO_H
+
+/* MiyooCFW 2.0.0-beta / 1.3.3 / PocketGo v1 physical SDL 1.2 keymap */
+#include <SDL/SDL_keysym.h>
+
+#define MIYOO_KEY_A      SDLK_LALT
+#define MIYOO_KEY_B      SDLK_LCTRL
+#define MIYOO_KEY_X      SDLK_LSHIFT
+#define MIYOO_KEY_Y      SDLK_SPACE
+#define MIYOO_KEY_L1     SDLK_TAB
+#define MIYOO_KEY_R1     SDLK_BACKSPACE
+#define MIYOO_KEY_L2     SDLK_PAGEUP
+#define MIYOO_KEY_R2     SDLK_PAGEDOWN
+#define MIYOO_KEY_START  SDLK_RETURN
+#define MIYOO_KEY_SELECT SDLK_ESCAPE
+#define MIYOO_KEY_RESET  SDLK_RCTRL
+#define MIYOO_KEY_UP     SDLK_UP
+#define MIYOO_KEY_DOWN   SDLK_DOWN
+#define MIYOO_KEY_LEFT   SDLK_LEFT
+#define MIYOO_KEY_RIGHT  SDLK_RIGHT
+
+#endif /* MIDP_PLATFORM_MIYOO_H */

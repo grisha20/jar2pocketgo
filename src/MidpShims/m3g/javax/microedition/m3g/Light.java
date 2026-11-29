@@ -1,0 +1,17 @@
+package javax.microedition.m3g;
+
+public class Light extends Node {
+    public static final int AMBIENT     = 128;
+    public static final int DIRECTIONAL = 129;
+    public static final int OMNI        = 130;
+    public static final int SPOT        = 131;
+
+    private int mode = DIRECTIONAL;
+    private int color = 0x00FFFFFF;
+
+    public void setMode(int mode) { this.mode = mode; }
+    public int getMode() { return mode; }
+    public void setColor(int RGB) { this.color = RGB; }
+    public int getColor() { return color; }
+    public void setIntensity(float intensity) {}
+}

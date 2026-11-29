@@ -1,0 +1,138 @@
+package jar2pocketgo;
+
+import org.teavm.interop.Address;
+import javax.microedition.lcdui.Display;
+import javax.microedition.lcdui.Displayable;
+import javax.microedition.midlet.MIDlet;
+import java.util.Hashtable;
+
+public final class MidpRuntime {
+    private static final Hashtable<String, String> appProps = new Hashtable<String, String>();
+    private static MIDlet activeMidlet;
+    private static volatile boolean running = false;
+    private static volatile boolean nativeInitialized = false;
+    private static volatile boolean dirty = true;
+    private static int activeThreads = 1;
+    private static final int[] keyPair = new int[2];
+
+    private MidpRuntime() {}
+
+    public static void setAppProperty(String key, String value) {
+        if (key != null && value != null) {
+            appProps.put(key, value);
+        }
+    }
+
+    public static String getAppProperty(String key) {
+        return key != null ? appProps.get(key) : null;
+    }
+
+    public static void requestRepaint() {
+        dirty = true;
+    }
+
+    public static void setActiveMidlet(MIDlet m) {
+        activeMidlet = m;
+    }
+
+    public static MIDlet getActiveMidlet() {
+        return activeMidlet;
+    }
+
+    public static void notifyDestroyed() {
+        running = false;
+        NativeBridge.cRequestQuit();
+    }
+
+    public static void registerThreadDelta(int delta) {
+        activeThreads += delta;
+        if (activeThreads < 1) activeThreads = 1;
+    }
+
+    public static void serviceRepaintsNow() {
+        if (!running) return;
+        Display d = Display.getDisplay(activeMidlet);
+        Displayable cur = d != null ? d.getCurrent() : null;
+        if (cur != null && dirty) {
+            dirty = false;
+            cur.internalRender();
+            NativeBridge.cPresent();
+        }
+    }
+
+    public static void pumpOnce() {
+        if (NativeBridge.cTick() == 0) {
+            running = false;
+            return;
+        }
+        Display d = Display.getDisplay(activeMidlet);
+        if (d != null) {
+            Displayable cur = d.getCurrent();
+            while (NativeBridge.cInputPoll(Address.ofData(keyPair)) != 0) {
+                if (cur != null) {
+                    cur.internalKeyEvent(keyPair[0], keyPair[1] != 0);
+                }
+            }
+            d.internalPumpSerially();
+            cur = d.getCurrent();
+            if (cur != null && dirty) {
+                dirty = false;
+                cur.internalRender();
+                NativeBridge.cPresent();
+            }
+        }
+        Runtime rt = Runtime.getRuntime();
+        int total = (int) rt.totalMemory();
+        int used = total - (int) rt.freeMemory();
+        NativeBridge.cReportHeap(used, total, activeThreads);
+    }
+
+    public static boolean initNative(String title, int width, int height, int scaleMode,
+                                     int softkeys, int audio, int midi, int debugHud) {
+        if (nativeInitialized) return true;
+        byte[] t = NativeBridge.toUtf8(title != null ? title : "jar2pocketgo");
+        if (NativeBridge.cInit(Address.ofData(t), t.length, width, height,
+                               scaleMode, softkeys, audio, midi, debugHud) == 0) {
+            return false;
+        }
+        nativeInitialized = true;
+        return true;
+    }
+
+    public static void runMainLoop(String title, int width, int height, int scaleMode,
+                                   int softkeys, int audio, int midi, int debugHud,
+                                   MIDlet midlet) {
+        if (!initNative(title, width, height, scaleMode, softkeys, audio, midi, debugHud)) {
+            return;
+        }
+        activeMidlet = midlet;
+        running = true;
+        dirty = true;
+
+        try {
+            NativeBridge.logOnce(10, "step: before startApp");
+            midlet.internalStartApp();
+            NativeBridge.logOnce(11, "step: after startApp");
+        } catch (Throwable ex) {
+            NativeBridge.logOnce(1, "MIDlet.startApp threw exception: " + ex.getClass().getName() + ": " + ex.getMessage());
+        }
+
+        while (running) {
+            NativeBridge.logOnce(12, "step: before pumpOnce");
+            pumpOnce();
+            NativeBridge.logOnce(13, "step: after pumpOnce");
+            if (!running) break;
+            try {
+                Thread.sleep(16);
+                NativeBridge.logOnce(14, "step: after sleep16");
+            } catch (InterruptedException ignored) {
+                break;
+            }
+        }
+
+        try {
+            midlet.internalDestroyApp(true);
+        } catch (Throwable ignored) {}
+        NativeBridge.cShutdown();
+    }
+}

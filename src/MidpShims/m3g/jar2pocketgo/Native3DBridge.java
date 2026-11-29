@@ -1,0 +1,36 @@
+package jar2pocketgo;
+
+import org.teavm.interop.Address;
+import org.teavm.interop.Import;
+import org.teavm.interop.Unmanaged;
+
+public final class Native3DBridge {
+    private Native3DBridge() {}
+
+    @Import(name = "midp_3d_bind_target") @Unmanaged
+    public static native void bindTarget(int imgHandle, int clearColor, int clearDepth, int bgArgb);
+
+    @Import(name = "midp_3d_set_viewport") @Unmanaged
+    public static native void setViewport(int x, int y, int w, int h);
+
+    @Import(name = "midp_3d_set_camera") @Unmanaged
+    public static native void setCamera(Address projQ16, Address viewQ16);
+
+    @Import(name = "midp_3d_set_light") @Unmanaged
+    public static native void setLight(int ambientRgb, int dirRgb,
+                                       int dxQ16, int dyQ16, int dzQ16, int enableLighting);
+
+    @Import(name = "midp_3d_draw_triangles") @Unmanaged
+    public static native void drawTriangles(
+        Address modelQ16,
+        Address posXyzQ16, int vertexCount,
+        Address uvQ16,
+        Address colorsArgb,
+        Address normsQ14,
+        Address indicesU16, int indexCount,
+        int texImgHandle,
+        int blendMode,
+        int cullMode,
+        int zTest,
+        int zWrite);
+}

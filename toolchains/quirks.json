@@ -1,0 +1,83 @@
+{
+  "profiles": [
+    {
+      "name": "Gravity Defied",
+      "matchMidletClass": "Gravity",
+      "matchNameContains": "Gravity Defied",
+      "screen": "240x320",
+      "scale": "rotate90",
+      "softkeys": "nokia",
+      "heapMb": 6
+    },
+    {
+      "name": "Bounce",
+      "matchNameContains": "Bounce",
+      "screen": "176x208",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
+      "name": "Rally Master Pro 3D",
+      "matchNameContains": "Rally Master Pro",
+      "screen": "320x240",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
+      "name": "Galaxy on Fire 2",
+      "matchMidletClass": "GOF2MIDlet",
+      "matchNameContains": "Gof2",
+      "screen": "320x240",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
+      "name": "Deep 3D",
+      "matchMidletClass": "DeepMIDlet",
+      "matchNameContains": "Deep 3D",
+      "screen": "320x240",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
+      "name": "Fly & Destroy 3D",
+      "matchMidletClass": "xmicro3d",
+      "matchNameContains": "Fly&Destroy",
+      "screen": "320x240",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
+      "name": "Devil May Cry 3D",
+      "matchMidletClass": "DevilMayCry_J",
+      "matchNameContains": "Devil May Cry",
+      "screen": "240x320",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 6
+    },
+    {
+      "name": "FIFA 11",
+      "matchNameContains": "FIFA 11",
+      "screen": "320x240",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
+      "name": "Siemens Softkeys",
+      "matchApi": "Siemens",
+      "softkeys": "siemens"
+    },
+    {
+      "name": "Motorola Softkeys",
+      "matchApi": "Motorola",
+      "softkeys": "motorola"
+    }
+  ]
+}

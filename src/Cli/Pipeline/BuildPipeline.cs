@@ -1,0 +1,734 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+using Jar2PocketGo.Codegen;
+using Jar2PocketGo.Config;
+using Jar2PocketGo.Inspection;
+
+namespace Jar2PocketGo.Pipeline;
+
+public static class BuildPipeline
+{
+    public sealed record BuildResult(string BinaryPath, string GameDir, string Slug, JarInspectionResult Inspection);
+
+    public static BuildResult Build(RepoPaths paths, BuildOptions opts)
+    {
+        opts = opts with
+        {
+            JarPath = Path.GetFullPath(opts.JarPath),
+            JadPath = string.IsNullOrEmpty(opts.JadPath) ? null : Path.GetFullPath(opts.JadPath),
+            OutputDir = Path.GetFullPath(opts.OutputDir)
+        };
+        var info = JarInspector.Inspect(opts.JarPath, opts.JadPath);
+        if (string.IsNullOrWhiteSpace(info.MidletClass))
+            throw new InvalidOperationException("MIDlet-1 main class not found in MANIFEST.MF or .jad");
+
+        opts = ApplyQuirks(paths, info, opts);
+        string slug = ConfigTemplates.Slugify(info.MidletName);
+
+        string shimsJar = EnsureMidpShims(paths, include3D: false);
+        string? shims3DJar = info.Requires3D ? EnsureMidpShims(paths, include3D: true) : null;
+        string runtimeLib = EnsureRuntimeLib(paths, opts.Target);
+        string? runtime3DLib = info.Requires3D ? Ensure3DLib(paths, opts.Target) : null;
+
+        string workDir = Path.Combine(paths.BuildDir, "work", $"{slug}_{opts.Target}");
+        if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true);
+        Directory.CreateDirectory(workDir);
+
+        string gameDir = Path.Combine(opts.OutputDir, "games", slug);
+        Directory.CreateDirectory(gameDir);
+        Directory.CreateDirectory(Path.Combine(gameDir, "rms"));
+
+        var utf8NoBom = new UTF8Encoding(false);
+        // 1. Pack data.pak + icon.png + game.cfg
+        string pakPath = Path.Combine(gameDir, "data.pak");
+        int pakCount = PakBuilder.BuildFromJar(opts.JarPath, pakPath);
+        PakBuilder.ExtractOrGenerateIcon(opts.JarPath, info.IconPath, Path.Combine(gameDir, "icon.png"));
+        File.WriteAllText(Path.Combine(gameDir, "game.cfg"), ConfigTemplates.GenerateGameCfg(opts), utf8NoBom);
+
+        // 2. Sanitize JAR in-memory (no .class extraction on Windows FS)
+        string sanitizedJar = Path.Combine(workDir, "game_sanitized.jar");
+        int rewritten = JarSanitizer.CreateSanitizedJar(opts.JarPath, sanitizedJar);
+
+        // 3. Codegen BootstrapMain.java + game_config_gen.h
+        string bootDir = Path.Combine(workDir, "boot");
+        Directory.CreateDirectory(bootDir);
+        string bootJava = Path.Combine(bootDir, "BootstrapMain.java");
+        File.WriteAllText(bootJava, BootstrapCodegen.GenerateBootstrapJava(info, opts), utf8NoBom);
+        string cfgHeader = Path.Combine(workDir, "game_config_gen.h");
+        File.WriteAllText(cfgHeader, BootstrapCodegen.GenerateConfigHeader(info, opts), utf8NoBom);
+
+        string javacCp = shims3DJar != null
+            ? $"{sanitizedJar}{Path.PathSeparator}{shimsJar}{Path.PathSeparator}{shims3DJar}"
+            : $"{sanitizedJar}{Path.PathSeparator}{shimsJar}";
+        RunProcess("javac", new[]
+        {
+            "--release", "8", "-encoding", "UTF-8", "-Xlint:-options",
+            "-cp", javacCp, "-d", bootDir, bootJava
+        }, paths.ProjectRoot);
+
+        // 4. TeaVM AOT -> C99
+        string cOutDir = Path.Combine(workDir, "c_out");
+        Directory.CreateDirectory(cOutDir);
+        int minHeap = Math.Clamp(Math.Min(2, opts.HeapMb), 1, opts.HeapMb);
+        var teavmArgs = new List<string>
+        {
+            "-cp", $"{paths.TeavmSpiFixJar}{Path.PathSeparator}{paths.TeavmCliJar}{Path.PathSeparator}{paths.CommonsCliJar}",
+            "org.teavm.cli.TeaVMRunner",
+            "-t", "c",
+            "-d", cOutDir,
+            "-p", bootDir,
+            "-p", sanitizedJar,
+            "-p", shimsJar,
+        };
+        if (shims3DJar != null) { teavmArgs.Add("-p"); teavmArgs.Add(shims3DJar); }
+        teavmArgs.AddRange(new[]
+        {
+            "-p", paths.TeavmCliJar,
+            "--min-heap", minHeap.ToString(),
+            "--max-heap", opts.HeapMb.ToString(),
+            "-O", "2",
+            "BootstrapMain"
+        });
+        RunProcess("java", teavmArgs, paths.ProjectRoot);
+
+        PostProcessTeaVmC(cOutDir);
+
+        // 5. Compile TeaVM all.c and link with libmidp_sdl.a (+ libmidp_3d.a if 3D)
+        string outBin = CompileAndLinkTarget(
+            paths, opts.Target, info.Requires3D,
+            cOutDir, workDir, cfgHeader,
+            runtimeLib, runtime3DLib, gameDir, slug);
+
+        // 6. Generate gmenu2x shortcut for MiyooCFW
+        if (opts.Target == "miyoo")
+        {
+            string gmenuDir = Path.Combine(opts.OutputDir, "gmenu2x", "sections", "games");
+            Directory.CreateDirectory(gmenuDir);
+            File.WriteAllText(
+                Path.Combine(gmenuDir, slug),
+                ConfigTemplates.GenerateGMenu2x(info.MidletName, slug, info.Requires3D),
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+
+        Console.WriteLine($"[jar2pocketgo] Built {opts.Target}: {outBin} (PAK resources: {pakCount}, getResourceAsStream patched: {rewritten})");
+        return new BuildResult(outBin, gameDir, slug, info);
+    }
+
+    private static BuildOptions ApplyQuirks(RepoPaths paths, JarInspectionResult info, BuildOptions opts)
+    {
+        var rules = paths.LoadQuirks();
+        foreach (var r in rules)
+        {
+            bool match =
+                (!string.IsNullOrEmpty(r.MatchMidletClass) && info.MidletClass.Contains(r.MatchMidletClass, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(r.MatchNameContains) && info.MidletName.Contains(r.MatchNameContains, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(r.MatchApi) && info.DetectedApis.Any(a => a.Contains(r.MatchApi, StringComparison.OrdinalIgnoreCase)));
+            if (!match) continue;
+
+            if (!opts.ScreenExplicit && !string.IsNullOrEmpty(r.Screen) && TryParseResolution(r.Screen, out int w, out int h))
+                opts = opts with { Width = w, Height = h };
+            if (!opts.ScaleExplicit && !string.IsNullOrEmpty(r.Scale))
+                opts = opts with { ScaleMode = r.Scale };
+            if (!opts.SoftkeysExplicit && !string.IsNullOrEmpty(r.Softkeys))
+                opts = opts with { Softkeys = r.Softkeys };
+            if (!opts.HeapExplicit && r.HeapMb.HasValue)
+                opts = opts with { HeapMb = r.HeapMb.Value };
+        }
+        return opts;
+    }
+
+    public static bool TryParseResolution(string text, out int w, out int h)
+    {
+        w = 240; h = 320;
+        var parts = text.ToLowerInvariant().Split('x');
+        return parts.Length == 2 && int.TryParse(parts[0], out w) && int.TryParse(parts[1], out h) && w >= 64 && h >= 64;
+    }
+
+    public static string EnsureMidpShims(RepoPaths paths, bool include3D)
+    {
+        string jarName = include3D ? "midp-3d-shims.jar" : "midp-shims.jar";
+        string jarOut = Path.Combine(paths.BuildDir, jarName);
+        string clsDir = Path.Combine(paths.BuildDir, include3D ? "shims3d_classes" : "shims_classes");
+
+        var javaFiles = Directory.GetFiles(paths.MidpShimsDir, "*.java", SearchOption.AllDirectories)
+            .Where(p => include3D
+                ? p.Contains($"{Path.DirectorySeparatorChar}m3g{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                  p.Contains($"{Path.DirectorySeparatorChar}mascotcapsule{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
+                : !p.Contains($"{Path.DirectorySeparatorChar}m3g{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                  !p.Contains($"{Path.DirectorySeparatorChar}mascotcapsule{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToArray();
+
+        if (javaFiles.Length == 0) return jarOut;
+        if (!NeedsRebuild(jarOut, javaFiles)) return jarOut;
+
+        if (Directory.Exists(clsDir)) Directory.Delete(clsDir, recursive: true);
+        Directory.CreateDirectory(clsDir);
+
+        string cp = include3D
+            ? $"{paths.TeavmInteropJar}{Path.PathSeparator}{Path.Combine(paths.BuildDir, "midp-shims.jar")}"
+            : paths.TeavmInteropJar;
+
+        string argFile = Path.Combine(paths.BuildDir, include3D ? "shims3d_sources.rsp" : "shims_sources.rsp");
+        File.WriteAllLines(argFile, javaFiles.Select(f => $"\"{f.Replace("\\", "\\\\")}\""));
+
+        RunProcess("javac", new[]
+        {
+            "--release", "8", "-encoding", "UTF-8", "-Xlint:-options",
+            "-cp", cp, "-d", clsDir, $"@{argFile}"
+        }, paths.ProjectRoot);
+
+        RunProcess("jar", new[] { "cf", jarOut, "-C", clsDir, "." }, paths.ProjectRoot);
+        return jarOut;
+    }
+
+    public static string EnsureRuntimeLib(RepoPaths paths, string target)
+    {
+        string objDir = Path.Combine(paths.BuildDir, $"runtime_{target}");
+        Directory.CreateDirectory(objDir);
+        string libOut = Path.Combine(objDir, "libmidp_sdl.a");
+
+        var headers = Directory.GetFiles(paths.RuntimeDir, "*.h", SearchOption.AllDirectories)
+            .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}m3g{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var cFiles = new List<string>();
+        foreach (var sub in new[] { "core", "gfx", "input", "storage", "audio" })
+        {
+            cFiles.AddRange(Directory.GetFiles(Path.Combine(paths.RuntimeDir, sub), "*.c"));
+        }
+        cFiles.Add(Path.Combine(paths.RuntimeDir, "platform", target == "miyoo" ? "platform_miyoo.c" : "platform_host.c"));
+
+        if (!NeedsRebuild(libOut, cFiles.Concat(headers))) return libOut;
+
+        var objs = new List<string>();
+        foreach (var c in cFiles)
+        {
+            string obj = Path.Combine(objDir, Path.GetFileNameWithoutExtension(c) + ".o");
+            objs.Add(obj);
+            var args = BuildCFlags(paths, target, isImageFile: Path.GetFileName(c) == "midp_image.c");
+            args.AddRange(new[] { "-c", c, "-o", obj });
+            RunProcess(paths.ZigExe, args, paths.ProjectRoot);
+        }
+
+        var arArgs = new List<string> { "ar", "rcs", libOut };
+        arArgs.AddRange(objs);
+        RunProcess(paths.ZigExe, arArgs, paths.ProjectRoot);
+        return libOut;
+    }
+
+    public static string Ensure3DLib(RepoPaths paths, string target)
+    {
+        string objDir = Path.Combine(paths.BuildDir, $"runtime3d_{target}");
+        Directory.CreateDirectory(objDir);
+        string libOut = Path.Combine(objDir, "libmidp_3d.a");
+
+        string m3gDir = Path.Combine(paths.RuntimeDir, "m3g");
+        if (!Directory.Exists(m3gDir)) return libOut;
+        var cppFiles = Directory.GetFiles(m3gDir, "*.cpp");
+        var headers = Directory.GetFiles(m3gDir, "*.h");
+        if (cppFiles.Length == 0) return libOut;
+        if (!NeedsRebuild(libOut, cppFiles.Concat(headers))) return libOut;
+
+        var objs = new List<string>();
+        foreach (var cpp in cppFiles)
+        {
+            string obj = Path.Combine(objDir, Path.GetFileNameWithoutExtension(cpp) + ".o");
+            objs.Add(obj);
+            var args = new List<string> { "c++" };
+            if (target == "miyoo")
+            {
+                string sr = paths.SysrootDir.Replace('\\', '/');
+                args.AddRange(new[]
+                {
+                    "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
+                    "-std=c++17", "-O3", "-fomit-frame-pointer", "-fno-exceptions", "-fno-rtti", "-fno-common", "-fno-PIC",
+                    "-ffunction-sections", "-fdata-sections",
+                    "-I", $"{sr}/usr/include"
+                });
+            }
+            else
+            {
+                args.AddRange(new[] { "-target", "x86_64-windows", "-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti" });
+            }
+            args.AddRange(new[] { "-Wall", "-Wextra", "-Werror", "-I", paths.RuntimeDir, "-c", cpp, "-o", obj });
+            RunProcess(paths.ZigExe, args, paths.ProjectRoot);
+        }
+
+        var arArgs = new List<string> { "ar", "rcs", libOut };
+        arArgs.AddRange(objs);
+        RunProcess(paths.ZigExe, arArgs, paths.ProjectRoot);
+        return libOut;
+    }
+
+    private static List<string> BuildCFlags(RepoPaths paths, string target, bool isImageFile)
+    {
+        var args = new List<string> { "cc" };
+        if (target == "miyoo")
+        {
+            string sr = paths.SysrootDir.Replace('\\', '/');
+            args.AddRange(new[]
+            {
+                "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
+                "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
+                "-ffunction-sections", "-fdata-sections",
+                "-D_POSIX_C_SOURCE=200809L", "-D_GNU_SOURCE=1", "-D_REENTRANT",
+                "-I", $"{sr}/usr/include", "-I", $"{sr}/usr/include/SDL"
+            });
+            if (isImageFile) args.Add("-Wno-macro-redefined");
+        }
+        else
+        {
+            args.AddRange(new[]
+            {
+                "-target", "x86_64-windows", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-D_POSIX_C_SOURCE=200809L"
+            });
+        }
+        args.AddRange(new[] { "-I", paths.RuntimeDir });
+        return args;
+    }
+
+    private static string CompileAndLinkTarget(
+        RepoPaths paths, string target, bool requires3D,
+        string cOutDir, string workDir, string cfgHeader,
+        string runtimeLib, string? runtime3DLib, string gameDir, string slug)
+    {
+        string allC = Path.Combine(cOutDir, "all.c");
+        string impH = Path.Combine(paths.RuntimeDir, "core", "midp_teavm_imports.h");
+        string imp3dH = Path.Combine(paths.RuntimeDir, "m3g", "midp_m3g_imports.h");
+
+        if (target == "host")
+        {
+            string outExe = Path.Combine(gameDir, $"{slug}.exe");
+            var args = new List<string>
+            {
+                "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fno-lto",
+                "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
+                "-include", impH, "-include", cfgHeader
+            };
+            if (requires3D && File.Exists(imp3dH))
+            {
+                args.Add("-include");
+                args.Add(imp3dH);
+            }
+            args.AddRange(new[] { allC, runtimeLib });
+            if (requires3D && runtime3DLib != null && File.Exists(runtime3DLib)) args.Add(runtime3DLib);
+            args.AddRange(new[] { "-luser32", "-lgdi32", "-lwinmm", "-lkernel32", "-o", outExe });
+            RunProcess(paths.ZigExe, args, paths.ProjectRoot);
+            return outExe;
+        }
+        else
+        {
+            string sr = paths.SysrootDir.Replace('\\', '/');
+            string gl = paths.GccLibDir.Replace('\\', '/');
+            string allObj = Path.Combine(workDir, "all_arm.o");
+            string outElf = Path.Combine(gameDir, $"{slug}.elf");
+
+            var ccArgs = new List<string>
+            {
+                "cc", "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
+                "-std=gnu11", "-O2", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
+                "-ffunction-sections", "-fdata-sections",
+                "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
+                "-I", $"{sr}/usr/include",
+                "-include", impH, "-include", cfgHeader
+            };
+            if (requires3D && File.Exists(imp3dH))
+            {
+                ccArgs.Add("-include");
+                ccArgs.Add(imp3dH);
+            }
+            ccArgs.AddRange(new[] { "-c", allC, "-o", allObj });
+            RunProcess(paths.ZigExe, ccArgs, paths.ProjectRoot);
+
+            var ldArgs = new List<string>
+            {
+                "ld.lld", $"--sysroot={sr}", "-m", "armelf_linux_eabi", "-O3", "--gc-sections",
+                $"{sr}/usr/lib/crt1.o", $"{sr}/usr/lib/crti.o", $"{gl}/crtbegin.o",
+                allObj.Replace('\\', '/'), runtimeLib.Replace('\\', '/')
+            };
+            if (requires3D && runtime3DLib != null && File.Exists(runtime3DLib))
+                ldArgs.Add(runtime3DLib.Replace('\\', '/'));
+            ldArgs.AddRange(new[]
+            {
+                "-L", $"{sr}/usr/lib", "-L", $"{sr}/lib", "-L", gl,
+                "-lSDL", "-lpthread", "-lm", "-lc", "-lgcc",
+                $"{gl}/crtend.o", $"{sr}/usr/lib/crtn.o",
+                "-dynamic-linker", "/lib/ld-uClibc.so.0", "-s",
+                "-o", outElf.Replace('\\', '/')
+            });
+            RunProcess(paths.ZigExe, ldArgs, paths.ProjectRoot);
+            return outElf;
+        }
+    }
+
+    private static void PostProcessTeaVmC(string cOutDir)
+    {
+        string allC = Path.Combine(cOutDir, "all.c");
+        if (File.Exists(allC))
+        {
+            string txt = File.ReadAllText(allC);
+            txt = txt.Replace("#define _XOPEN_SOURCE\r\n", "#define _XOPEN_SOURCE 700\r\n")
+                     .Replace("#define _XOPEN_SOURCE\n", "#define _XOPEN_SOURCE 700\n");
+            File.WriteAllText(allC, txt);
+        }
+
+        string defsH = Path.Combine(cOutDir, "definitions.h");
+        if (File.Exists(defsH))
+        {
+            string txt = File.ReadAllText(defsH);
+            txt = txt.Replace(
+                "#ifdef __GNUC__\r\n    #undef TEAVM_UNIX\r\n    #define TEAVM_UNIX 1\r\n    #include <stdalign.h>\r\n#endif",
+                "#if defined(_WIN32)\r\n    #undef TEAVM_WINDOWS\r\n    #define TEAVM_WINDOWS 1\r\n    #undef TEAVM_UNIX\r\n    #define TEAVM_UNIX 0\r\n    #include <stdalign.h>\r\n#elif defined(__GNUC__)\r\n    #undef TEAVM_UNIX\r\n    #define TEAVM_UNIX 1\r\n    #include <stdalign.h>\r\n#endif");
+            txt = txt.Replace(
+                "#ifdef __GNUC__\n    #undef TEAVM_UNIX\n    #define TEAVM_UNIX 1\n    #include <stdalign.h>\n#endif",
+                "#if defined(_WIN32)\n    #undef TEAVM_WINDOWS\n    #define TEAVM_WINDOWS 1\n    #undef TEAVM_UNIX\n    #define TEAVM_UNIX 0\n    #include <stdalign.h>\n#elif defined(__GNUC__)\n    #undef TEAVM_UNIX\n    #define TEAVM_UNIX 1\n    #include <stdalign.h>\n#endif");
+            File.WriteAllText(defsH, txt);
+        }
+
+        string excH = Path.Combine(cOutDir, "exceptions.h");
+        if (File.Exists(excH))
+        {
+            string txt = File.ReadAllText(excH);
+            txt = txt.Replace("#if TEAVM_WINDOWS\r\n        #define TEAVM_UNREACHABLE __assume(0);",
+                              "#if TEAVM_WINDOWS && !defined(__GNUC__) && !defined(__clang__)\r\n        #define TEAVM_UNREACHABLE __assume(0);")
+                     .Replace("#if TEAVM_WINDOWS\n        #define TEAVM_UNREACHABLE __assume(0);",
+                              "#if TEAVM_WINDOWS && !defined(__GNUC__) && !defined(__clang__)\n        #define TEAVM_UNREACHABLE __assume(0);")
+                     .Replace("#if TEAVM_UNIX\r\n        #define TEAVM_UNREACHABLE __builtin_unreachable();",
+                              "#if TEAVM_UNIX || defined(__GNUC__) || defined(__clang__)\r\n        #define TEAVM_UNREACHABLE __builtin_unreachable();")
+                     .Replace("#if TEAVM_UNIX\n        #define TEAVM_UNREACHABLE __builtin_unreachable();",
+                              "#if TEAVM_UNIX || defined(__GNUC__) || defined(__clang__)\n        #define TEAVM_UNREACHABLE __builtin_unreachable();");
+            File.WriteAllText(excH, txt);
+        }
+
+        // UTF-16 <-> UTF-8 uchar.h safe across Windows and Miyoo uClibc (avoids header self-shadowing)
+        File.WriteAllText(Path.Combine(cOutDir, "uchar.h"), """
+            #pragma once
+            #include <stdint.h>
+            #include <stddef.h>
+            #include <wchar.h>
+            typedef uint16_t char16_t;
+            typedef uint32_t char32_t;
+            static inline size_t c16rtomb(char *s, char16_t c16, mbstate_t *ps) {
+                (void)ps;
+                if (c16 < 0x80u) {
+                    if (s) s[0] = (char)c16;
+                    return 1;
+                } else if (c16 < 0x800u) {
+                    if (s) { s[0] = (char)(0xC0u | (c16 >> 6)); s[1] = (char)(0x80u | (c16 & 0x3Fu)); }
+                    return 2;
+                } else {
+                    if (s) {
+                        s[0] = (char)(0xE0u | (c16 >> 12));
+                        s[1] = (char)(0x80u | ((c16 >> 6) & 0x3Fu));
+                        s[2] = (char)(0x80u | (c16 & 0x3Fu));
+                    }
+                    return 3;
+                }
+            }
+            static inline size_t mbrtoc16(char16_t *pc16, const char *s, size_t n, mbstate_t *ps) {
+                (void)ps;
+                if (!s || n == 0) return 0;
+                uint8_t c0 = (uint8_t)s[0];
+                if (c0 < 0x80u) {
+                    if (pc16) *pc16 = c0;
+                    return c0 ? 1 : 0;
+                } else if ((c0 & 0xE0u) == 0xC0u && n >= 2) {
+                    if (pc16) *pc16 = (char16_t)(((c0 & 0x1Fu) << 6) | ((uint8_t)s[1] & 0x3Fu));
+                    return 2;
+                } else if ((c0 & 0xF0u) == 0xE0u && n >= 3) {
+                    if (pc16) *pc16 = (char16_t)(((c0 & 0x0Fu) << 12) | (((uint8_t)s[1] & 0x3Fu) << 6) | ((uint8_t)s[2] & 0x3Fu));
+                    return 3;
+                }
+                if (pc16) *pc16 = c0;
+                return 1;
+            }
+            """);
+
+        // Replace SIGRTMIN/timer_create on Linux with SDL-safe nanosleep
+        string fiberC = Path.Combine(cOutDir, "fiber.c");
+        if (File.Exists(fiberC))
+        {
+            File.WriteAllText(fiberC, """
+                #include "fiber.h"
+                #include "definitions.h"
+                #include <stddef.h>
+                #include <time.h>
+
+                #if TEAVM_WINDOWS
+                    #include <Windows.h>
+                    #include <synchapi.h>
+                    static HANDLE teavm_queueTimer;
+                #endif
+
+                void teavm_initFiber() {
+                #if TEAVM_WINDOWS
+                    LARGE_INTEGER perf = { .QuadPart = 0 };
+                    QueryPerformanceFrequency(&perf);
+                    teavm_perfFrequency = perf.QuadPart;
+                    QueryPerformanceCounter(&perf);
+                    teavm_perfInitTime = perf.QuadPart;
+                    teavm_queueTimer = CreateEvent(NULL, TRUE, FALSE, NULL);
+                    SYSTEMTIME unixEpochStart = { .wYear = 1970, .wMonth = 1, .wDayOfWeek = 3, .wDay = 1 };
+                    FILETIME fileTimeStart;
+                    SystemTimeToFileTime(&unixEpochStart, &fileTimeStart);
+                    teavm_unixTimeOffset = fileTimeStart.dwLowDateTime | ((uint64_t)fileTimeStart.dwHighDateTime << 32);
+                #endif
+                }
+
+                #if TEAVM_WINDOWS
+                void teavm_waitFor(int64_t timeout) {
+                    if (timeout <= 0) return;
+                    if (timeout <= 2) { SwitchToThread(); return; }
+                    if (timeout > 16) timeout = 16;
+                    WaitForSingleObject(teavm_queueTimer, (DWORD)timeout);
+                    ResetEvent(teavm_queueTimer);
+                }
+                void teavm_interrupt() { SetEvent(teavm_queueTimer); }
+                #else
+                #include <sched.h>
+                void teavm_waitFor(int64_t timeout) {
+                    if (timeout <= 0) return;
+                    if (timeout <= 2) { sched_yield(); return; }
+                    if (timeout > 16) timeout = 16;
+                    struct timespec ts;
+                    ts.tv_sec = timeout / 1000;
+                    ts.tv_nsec = (long)((timeout % 1000) * 1000000L);
+                    nanosleep(&ts, NULL);
+                }
+                void teavm_interrupt() {}
+                #endif
+                """);
+        }
+
+        // Safe Unix virtualAlloc in memory.c (fd = -1, PROT_READ|PROT_WRITE, calloc fallback)
+        string memC = Path.Combine(cOutDir, "memory.c");
+        if (File.Exists(memC))
+        {
+            string mtxt = File.ReadAllText(memC);
+            mtxt = mtxt.Replace(
+                "return mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);",
+                "void *p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n        if (p == MAP_FAILED) p = calloc(1, (size_t)size);\n        return p;")
+                .Replace("mprotect(address, size, PROT_READ | PROT_WRITE);", "(void)address; (void)size;")
+                .Replace("mprotect(address, size, PROT_NONE);", "(void)address; (void)size;");
+            File.WriteAllText(memC, mtxt);
+        }
+
+        // Enforce 8-byte alignment and 8-byte stride on teavm_dynamicClassPool (required by TEAVM_PACK_CLASS >> 3 on 32-bit ARM)
+        string arrayClassC = Path.Combine(cOutDir, "arrayclass.c");
+        if (File.Exists(arrayClassC))
+        {
+            string atxt = File.ReadAllText(arrayClassC);
+            atxt = atxt.Replace(
+                "static TEAVM_OBJECT_CLASS teavm_dynamicClassPool[TEAVM_DYNAMIC_CLASS_POOL_CAPACITY];",
+                "typedef union { TEAVM_OBJECT_CLASS vt; uint64_t align8[(sizeof(TEAVM_OBJECT_CLASS) + 7) / 8]; } TeaVM_AlignedDynamicClass;\nstatic TeaVM_AlignedDynamicClass teavm_dynamicClassPool[TEAVM_DYNAMIC_CLASS_POOL_CAPACITY];")
+                .Replace(
+                    "TEAVM_OBJECT_CLASS* ptr = &teavm_dynamicClassPool[teavm_dynamicClassPoolSize++];",
+                    "TEAVM_OBJECT_CLASS* ptr = &teavm_dynamicClassPool[teavm_dynamicClassPoolSize++].vt;")
+                .Replace(
+                    "return &teavm_dynamicClassPool[index].parent;",
+                    "return &teavm_dynamicClassPool[index].vt.parent;");
+            File.WriteAllText(arrayClassC, atxt);
+        }
+
+        FixTeaVmSleepPtrBug(cOutDir);
+        FixTeaVmMonitorGcBug(cOutDir);
+    }
+
+    // TeaVM 0.14.1 C backend GC bug fix: Object$Monitor pointers packed into TeaVM_Object.hash
+    // (bit 0x80000000 set) were neither traced during GC marking nor updated during compaction.
+    // Without this, any GC after creating a monitor (e.g. audio worker Thread lock) leaves a dangling
+    // packed pointer in obj->hash that crashes/throws IllegalStateException on subsequent monitorEnterSync.
+    private static void FixTeaVmMonitorGcBug(string cOutDir)
+    {
+        string gcC = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime", "GC.c");
+        if (!File.Exists(gcC)) return;
+
+        string txt = File.ReadAllText(gcC);
+        bool modified = false;
+
+        var markRx = new Regex(
+            @"int32_t meth_otr_GC_markObjectData\(void\* (\w+)\)\s*\{\r?\n" +
+            @"(\s*)void\* (\w+);\r?\n" +
+            @"\s*\3 = meth_otr_RuntimeClass_getClass\(\1\);\r?\n" +
+            @"\s*if \(\(TEAVM_FIELD\(\3, TeaVM_Class, itemType\) == NULL\)\) \{\r?\n" +
+            @"\s*return meth_otr_GC_markObject\(\3, \1\);\r?\n" +
+            @"\s*\}\r?\n" +
+            @"\s*return meth_otr_GC_markArray\(\3, \1\);\r?\n" +
+            @"\}");
+        if (markRx.IsMatch(txt))
+        {
+            txt = markRx.Replace(txt, m =>
+            {
+                string obj = m.Groups[1].Value;
+                string ind = m.Groups[2].Value;
+                string cls = m.Groups[3].Value;
+                return
+                    $"int32_t meth_otr_GC_markObjectData(void* {obj}) {{\n" +
+                    $"{ind}void* {cls};\n" +
+                    $"{ind}int32_t teavm_mon_hash = TEAVM_FIELD({obj}, TeaVM_Object, hash);\n" +
+                    $"{ind}int32_t teavm_mon_res = INT32_C(0);\n" +
+                    $"{ind}if ((teavm_mon_hash & (int32_t) INT32_C(0x80000000)) != INT32_C(0)) {{\n" +
+                    $"{ind}    void* teavm_mon = TEAVM_UNPACK_MONITOR(teavm_mon_hash);\n" +
+                    $"{ind}    if (teavm_mon != NULL) {{\n" +
+                    $"{ind}        teavm_mon_res = meth_otr_GC_enqueueMark(teavm_mon);\n" +
+                    $"{ind}    }}\n" +
+                    $"{ind}}}\n" +
+                    $"{ind}{cls} = meth_otr_RuntimeClass_getClass({obj});\n" +
+                    $"{ind}if ((TEAVM_FIELD({cls}, TeaVM_Class, itemType) == NULL)) {{\n" +
+                    $"{ind}    return teavm_mon_res | meth_otr_GC_markObject({cls}, {obj});\n" +
+                    $"{ind}}}\n" +
+                    $"{ind}return teavm_mon_res | meth_otr_GC_markArray({cls}, {obj});\n" +
+                    $"}}";
+            }, 1);
+            modified = true;
+        }
+
+        // Update packed monitor references during both full-heap and per-region GC pointer-update passes.
+        // Note: relocated objects temporarily store their TeaVM_Object.hash in Relocation.fld_sizeBackup.
+        var updateRx = new Regex(
+            @"(\s*)(\w+) = meth_otr_GC_getRelocation\((\w+)\);\r?\n" +
+            @"(\s*if \(\(\2 != NULL\)\) \{\r?\n" +
+            @"\s*\w+ = TEAVM_FIELD\(\2, cls_otr_Relocation, fld_classBackup\);\r?\n" +
+            @"\s*\}\r?\n" +
+            @"\s*\w+ = TEAVM_UNPACK_CLASS\(\w+\);\r?\n" +
+            @"(?:\s*\w+ = \3;\r?\n)?)" +
+            @"(\s*)meth_otr_GC_updatePointers\((\w+), (\w+)\);");
+        if (updateRx.IsMatch(txt))
+        {
+            txt = updateRx.Replace(txt, m =>
+            {
+                string ind = m.Groups[1].Value;
+                string reloc = m.Groups[2].Value;
+                string mid = m.Groups[4].Value;
+                string callInd = m.Groups[5].Value;
+                string cls = m.Groups[6].Value;
+                string target = m.Groups[7].Value;
+                return
+                    $"{ind}{reloc} = meth_otr_GC_getRelocation({m.Groups[3].Value});\n" +
+                    $"{mid}" +
+                    $"{callInd}{{\n" +
+                    $"{callInd}    int32_t* teavm_hash_slot = ({reloc} != NULL)\n" +
+                    $"{callInd}        ? &TEAVM_FIELD({reloc}, cls_otr_Relocation, fld_sizeBackup)\n" +
+                    $"{callInd}        : &TEAVM_FIELD({target}, TeaVM_Object, hash);\n" +
+                    $"{callInd}    if ((*teavm_hash_slot & (int32_t) INT32_C(0x80000000)) != INT32_C(0)) {{\n" +
+                    $"{callInd}        void* teavm_mon = TEAVM_UNPACK_MONITOR(*teavm_hash_slot);\n" +
+                    $"{callInd}        if (teavm_mon != NULL) {{\n" +
+                    $"{callInd}            teavm_mon = meth_otr_GC_updatePointer(teavm_mon);\n" +
+                    $"{callInd}            *teavm_hash_slot = TEAVM_PACK_MONITOR(teavm_mon);\n" +
+                    $"{callInd}        }}\n" +
+                    $"{callInd}    }}\n" +
+                    $"{callInd}}}\n" +
+                    $"{callInd}meth_otr_GC_updatePointers({cls}, {target});";
+            });
+            modified = true;
+        }
+
+        if (modified)
+        {
+            File.WriteAllText(gcC, txt);
+        }
+    }
+
+    // Workaround for TeaVM 0.14.1 CoroutineTransformation bug where a void* local
+    // is passed to Thread.sleep(int64_t) / Fiber.push_1(void*, int64_t) on old Java 1.1 try/phi bytecode.
+    private static void FixTeaVmSleepPtrBug(string cOutDir)
+    {
+        string classesDir = Path.Combine(cOutDir, "classes");
+        if (!Directory.Exists(classesDir)) return;
+        foreach (var file in Directory.GetFiles(classesDir, "*.c", SearchOption.AllDirectories))
+        {
+            string txt = File.ReadAllText(file);
+            if (!txt.Contains("meth_jl_Thread_sleep(teavm_local_", StringComparison.Ordinal)) continue;
+
+            var lines = txt.Split('\n');
+            var ptrLocals = new HashSet<string>(StringComparer.Ordinal);
+            bool modified = false;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string l = lines[i];
+                if (!l.StartsWith(' ') && !l.StartsWith('\t') && l.Contains('(') && l.TrimEnd().EndsWith('{'))
+                {
+                    ptrLocals.Clear();
+                    continue;
+                }
+                string trimmed = l.Trim();
+                if (trimmed.StartsWith("void* teavm_local_", StringComparison.Ordinal) && trimmed.EndsWith(';'))
+                {
+                    string varName = trimmed.Substring("void* ".Length, trimmed.Length - "void* ".Length - 1);
+                    ptrLocals.Add(varName);
+                    continue;
+                }
+                if (ptrLocals.Count > 0 &&
+                    (l.Contains("meth_jl_Thread_sleep(teavm_local_", StringComparison.Ordinal) ||
+                     l.Contains("meth_otr_Fiber_push_1(", StringComparison.Ordinal)))
+                {
+                    foreach (var v in ptrLocals)
+                    {
+                        string sleepCall = $"meth_jl_Thread_sleep({v})";
+                        if (l.Contains(sleepCall, StringComparison.Ordinal))
+                        {
+                            l = l.Replace(sleepCall, "meth_jl_Thread_sleep(INT64_C(16))", StringComparison.Ordinal);
+                            modified = true;
+                        }
+                        string pushCall = $", {v})";
+                        if (l.Contains("meth_otr_Fiber_push_1(", StringComparison.Ordinal) && l.Contains(pushCall, StringComparison.Ordinal))
+                        {
+                            l = l.Replace(pushCall, ", INT64_C(16))", StringComparison.Ordinal);
+                            modified = true;
+                        }
+                    }
+                    lines[i] = l;
+                }
+            }
+            if (modified)
+            {
+                File.WriteAllText(file, string.Join('\n', lines));
+            }
+        }
+    }
+
+    private static bool NeedsRebuild(string targetPath, IEnumerable<string> inputs)
+    {
+        if (!File.Exists(targetPath)) return true;
+        DateTime targetUtc = File.GetLastWriteTimeUtc(targetPath);
+        return inputs.Any(f => File.Exists(f) && File.GetLastWriteTimeUtc(f) > targetUtc);
+    }
+
+    public static (int ExitCode, string Stdout, string Stderr) RunProcess(
+        string exe, IEnumerable<string> args, string workingDir,
+        Dictionary<string, string>? envVars = null, bool throwOnError = true)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = workingDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        if (envVars != null)
+        {
+            foreach (var kv in envVars) psi.Environment[kv.Key] = kv.Value;
+        }
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {exe}");
+        var outTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
+        proc.WaitForExit();
+        string stdout = outTask.GetAwaiter().GetResult();
+        string stderr = errTask.GetAwaiter().GetResult();
+
+        if (throwOnError && proc.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"Command failed ({proc.ExitCode}): {exe} {string.Join(' ', args)}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        }
+        return (proc.ExitCode, stdout, stderr);
+    }
+}

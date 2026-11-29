@@ -1,0 +1,163 @@
+#include "midp_platform.h"
+#include "platform_miyoo.h"
+#include "../core/midp_core.h"
+#include "../input/midp_input.h"
+
+#ifndef _WIN32
+
+#include <SDL/SDL.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static SDL_Surface *g_screen = NULL;
+static bool g_headless = false;
+static bool g_audio_open = false;
+static MidpAudioCallback g_audio_cb = NULL;
+
+static bool map_sdl_key(SDLKey sym, MidpPhysicalButton *out_btn) {
+    switch (sym) {
+        case MIYOO_KEY_UP:     *out_btn = MIDP_BTN_UP;     return true;
+        case MIYOO_KEY_DOWN:   *out_btn = MIDP_BTN_DOWN;   return true;
+        case MIYOO_KEY_LEFT:   *out_btn = MIDP_BTN_LEFT;   return true;
+        case MIYOO_KEY_RIGHT:  *out_btn = MIDP_BTN_RIGHT;  return true;
+        case MIYOO_KEY_A:      *out_btn = MIDP_BTN_A;      return true;
+        case MIYOO_KEY_B:      *out_btn = MIDP_BTN_B;      return true;
+        case MIYOO_KEY_X:      *out_btn = MIDP_BTN_X;      return true;
+        case MIYOO_KEY_Y:      *out_btn = MIDP_BTN_Y;      return true;
+        case MIYOO_KEY_L1:     *out_btn = MIDP_BTN_L1;     return true;
+        case MIYOO_KEY_R1:     *out_btn = MIDP_BTN_R1;     return true;
+        case MIYOO_KEY_L2:     *out_btn = MIDP_BTN_L2;     return true;
+        case MIYOO_KEY_R2:     *out_btn = MIDP_BTN_R2;     return true;
+        case MIYOO_KEY_START:  *out_btn = MIDP_BTN_START;  return true;
+        case MIYOO_KEY_SELECT: *out_btn = MIDP_BTN_SELECT; return true;
+        default: return false;
+    }
+}
+
+bool midp_plat_init(const char *window_title, int32_t hw_w, int32_t hw_h, bool headless) {
+    g_headless = headless;
+    if (headless) return true;
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) < 0) {
+        midp_diag_log("SDL", SDL_GetError());
+        if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+            midp_diag_log("SDL_ERR", SDL_GetError());
+            return false;
+        }
+    }
+    SDL_ShowCursor(SDL_DISABLE);
+    if (window_title) SDL_WM_SetCaption(window_title, NULL);
+
+    g_screen = SDL_SetVideoMode(hw_w, hw_h, 16, SDL_SWSURFACE);
+    if (!g_screen) {
+        g_screen = SDL_SetVideoMode(hw_w, hw_h, 16, SDL_HWSURFACE | SDL_DOUBLEBUF);
+    }
+    if (!g_screen) {
+        midp_diag_log("SDL_VID", SDL_GetError());
+        return false;
+    }
+    return true;
+}
+
+void midp_plat_shutdown(void) {
+    midp_plat_audio_stop();
+    if (!g_headless) {
+        SDL_Quit();
+    }
+    g_screen = NULL;
+}
+
+void midp_plat_blit_rgb565(const uint16_t *pixels, int32_t width, int32_t height) {
+    if (g_headless || !g_screen || !pixels) return;
+    if (SDL_MUSTLOCK(g_screen)) {
+        if (SDL_LockSurface(g_screen) < 0) return;
+    }
+    int32_t copy_w = (width < g_screen->w) ? width : g_screen->w;
+    int32_t copy_h = (height < g_screen->h) ? height : g_screen->h;
+    uint8_t *dst_base = (uint8_t *)g_screen->pixels;
+    if (copy_w == width && (int32_t)g_screen->pitch == copy_w * 2) {
+        memcpy(dst_base, pixels, (size_t)copy_h * (size_t)g_screen->pitch);
+    } else {
+        for (int32_t y = 0; y < copy_h; y++) {
+            memcpy(dst_base + (size_t)y * (size_t)g_screen->pitch,
+                   pixels + (size_t)y * (size_t)width,
+                   (size_t)copy_w * sizeof(uint16_t));
+        }
+    }
+    if (SDL_MUSTLOCK(g_screen)) {
+        SDL_UnlockSurface(g_screen);
+    }
+    SDL_Flip(g_screen);
+}
+
+bool midp_plat_poll_events(bool rotate90_active) {
+    if (g_headless) return true;
+    SDL_Event evt;
+    while (SDL_PollEvent(&evt)) {
+        if (evt.type == SDL_QUIT) return false;
+        if (evt.type == SDL_KEYDOWN || evt.type == SDL_KEYUP) {
+            if (evt.type == SDL_KEYDOWN && evt.key.keysym.sym == MIYOO_KEY_RESET) {
+                return false;
+            }
+            MidpPhysicalButton btn;
+            if (map_sdl_key(evt.key.keysym.sym, &btn)) {
+                midp_input_on_physical_button(btn, evt.type == SDL_KEYDOWN, rotate90_active);
+            }
+        }
+    }
+    return true;
+}
+
+uint32_t midp_plat_ticks_ms(void) {
+    return (uint32_t)SDL_GetTicks();
+}
+
+void midp_plat_sleep_ms(uint32_t ms) {
+    SDL_Delay(ms);
+}
+
+static void sdl_audio_trampoline(void *userdata, Uint8 *stream, int len) {
+    (void)userdata;
+    if (g_audio_cb && len > 0) {
+        g_audio_cb((int16_t *)stream, len / 2);
+    }
+}
+
+bool midp_plat_audio_start(int32_t sample_rate, int32_t buffer_samples, MidpAudioCallback cb) {
+    if (g_headless || !cb) return true;
+    g_audio_cb = cb;
+    SDL_AudioSpec want;
+    memset(&want, 0, sizeof(want));
+    want.freq = sample_rate;
+    want.format = AUDIO_S16SYS;
+    want.channels = 1;
+    want.samples = (Uint16)buffer_samples;
+    want.callback = sdl_audio_trampoline;
+    /* Pass NULL as obtained so SDL 1.2 transparently converts rate/channels if needed */
+    if (SDL_OpenAudio(&want, NULL) < 0) return false;
+    g_audio_open = true;
+    SDL_PauseAudio(0);
+    return true;
+}
+
+void midp_plat_audio_stop(void) {
+    if (g_audio_open) {
+        SDL_CloseAudio();
+        g_audio_open = false;
+    }
+}
+
+void midp_plat_audio_lock(void) {
+    if (g_audio_open) SDL_LockAudio();
+}
+
+void midp_plat_audio_unlock(void) {
+    if (g_audio_open) SDL_UnlockAudio();
+}
+
+int midp_plat_fsync_fd(int fd) {
+    return fsync(fd);
+}
+
+#endif /* !_WIN32 */

@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+MIDlet-Name: Test Input Threads
+MIDlet-Version: 1.0
+MIDlet-Vendor: jar2pocketgo
+MIDlet-1: Test Input Threads, , TestThreadsMIDlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1

@@ -1,0 +1,22 @@
+# Build outputs & local test artifacts
+build/
+release/
+**/bin/
+**/obj/
+.vs/
+*.user
+
+# Proprietary game JARs (never commit)
+tests/game/
+
+# Internal AI/agent scratch & specs
+AGENTS.md
+SPEC.md
+
+# OS / editor / temporary files
+.DS_Store
+Thumbs.db
+imgui.ini
+nul
+*.log
+*.tmp

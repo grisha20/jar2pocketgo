@@ -1,0 +1,390 @@
+#include "midp_core.h"
+#include "../gfx/midp_gfx.h"
+#include "../input/midp_input.h"
+#include "../storage/midp_storage.h"
+#include "../audio/midp_audio.h"
+#include "../platform/midp_platform.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <signal.h>
+#include <ucontext.h>
+#include <unistd.h>
+#endif
+
+static MidpRuntimeConfig g_cfg;
+static char g_resolved_base_dir[512] = ".";
+static FILE *g_diag_log = NULL;
+static volatile uint32_t g_frame_count = 0;
+
+#ifndef _WIN32
+static void write_hex32(int fd, uint32_t v) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[10];
+    buf[0] = '0'; buf[1] = 'x';
+    for (int i = 0; i < 8; i++) {
+        buf[2 + i] = hex[(v >> (28 - i * 4)) & 0xFu];
+    }
+    ssize_t unused = write(fd, buf, 10);
+    (void)unused;
+}
+
+static void write_str(int fd, const char *s) {
+    size_t n = 0;
+    while (s[n]) n++;
+    ssize_t unused = write(fd, s, n);
+    (void)unused;
+}
+
+static void crash_signal_handler(int sig, siginfo_t *info, void *uctx) {
+    int fd = STDERR_FILENO;
+    write_str(fd, "\n[CRASH] sig=");
+    write_hex32(fd, (uint32_t)sig);
+    write_str(fd, " frame=");
+    write_hex32(fd, g_frame_count);
+    if (info) {
+        write_str(fd, " addr=");
+        write_hex32(fd, (uint32_t)(uintptr_t)info->si_addr);
+    }
+    if (uctx) {
+        const ucontext_t *uc = (const ucontext_t *)uctx;
+        write_str(fd, " pc=");
+        write_hex32(fd, (uint32_t)uc->uc_mcontext.arm_pc);
+        write_str(fd, " lr=");
+        write_hex32(fd, (uint32_t)uc->uc_mcontext.arm_lr);
+        write_str(fd, " sp=");
+        write_hex32(fd, (uint32_t)uc->uc_mcontext.arm_sp);
+    }
+    write_str(fd, "\n");
+    fsync(fd);
+    _exit(128 + sig);
+}
+
+static void install_crash_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGILL,  &sa, NULL);
+    sigaction(SIGBUS,  &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGFPE,  &sa, NULL);
+}
+#endif
+static volatile bool g_quit_requested = false;
+static uint32_t g_fps_x10 = 0;
+static uint32_t g_fps_window_start_ms = 0;
+static uint32_t g_fps_window_frames = 0;
+
+static uint32_t g_java_heap_used = 0;
+static uint32_t g_java_heap_max = 0;
+static uint32_t g_active_threads = 1;
+
+/* Provided by midp_image.c */
+extern void midp_image_get_pool_stats(uint32_t *out_bytes, uint32_t *out_count);
+
+/* Optional headless automation controls */
+static uint32_t g_headless_max_frames = 0;
+static const char *g_headless_dump_bmp = NULL;
+
+void midp_diag_log(const char *category, const char *detail) {
+    fprintf(stderr, "[jar2pocketgo:%s] %s\n",
+            category ? category : "INFO",
+            detail ? detail : "");
+    fflush(stderr);
+    if (g_diag_log) {
+        fprintf(g_diag_log, "[%s] %s\n",
+                category ? category : "INFO",
+                detail ? detail : "");
+        fflush(g_diag_log);
+    }
+}
+
+void midp_log_once_msg(uint8_t *seen_flag, const char *category, const char *detail) {
+    if (seen_flag) {
+        *seen_flag = 1;
+    }
+    midp_diag_log(category ? category : "WARN", detail);
+}
+
+static void trim_ws(char *s) {
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' ||
+                       s[len - 1] == ' ' || s[len - 1] == '\t')) {
+        s[--len] = '\0';
+    }
+    char *p = s;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    if (p != s) {
+        memmove(s, p, strlen(p) + 1);
+    }
+}
+
+static bool parse_bool_val(const char *v) {
+    return strcmp(v, "1") == 0 || strcmp(v, "on") == 0 ||
+           strcmp(v, "true") == 0 || strcmp(v, "yes") == 0;
+}
+
+static void apply_cfg_line(const char *key, const char *val,
+                           MidpRuntimeConfig *cfg) {
+    if (strcmp(key, "width") == 0) {
+        int v = atoi(val);
+        if (v >= 64 && v <= 640) cfg->virtual_width = v;
+    } else if (strcmp(key, "height") == 0) {
+        int v = atoi(val);
+        if (v >= 64 && v <= 640) cfg->virtual_height = v;
+    } else if (strcmp(key, "scale") == 0) {
+        if (strcmp(val, "fit") == 0) cfg->scale_mode = MIDP_SCALE_FIT;
+        else if (strcmp(val, "center") == 0) cfg->scale_mode = MIDP_SCALE_CENTER;
+        else if (strcmp(val, "rotate90") == 0) cfg->scale_mode = MIDP_SCALE_ROTATE90;
+        else if (strcmp(val, "stretch") == 0) cfg->scale_mode = MIDP_SCALE_STRETCH;
+    } else if (strcmp(key, "softkeys") == 0) {
+        if (strcmp(val, "nokia") == 0) cfg->softkey_mode = MIDP_SOFTKEY_NOKIA;
+        else if (strcmp(val, "siemens") == 0) cfg->softkey_mode = MIDP_SOFTKEY_SIEMENS;
+        else if (strcmp(val, "motorola") == 0) cfg->softkey_mode = MIDP_SOFTKEY_MOTOROLA;
+    } else if (strcmp(key, "audio") == 0) {
+        cfg->audio_enabled = parse_bool_val(val) ? 1 : 0;
+    } else if (strcmp(key, "midi") == 0) {
+        cfg->midi_enabled = parse_bool_val(val) ? 1 : 0;
+    } else if (strcmp(key, "debug_hud") == 0) {
+        cfg->debug_hud = parse_bool_val(val) ? 1 : 0;
+    }
+}
+
+static void load_game_cfg(const char *cfg_path, MidpRuntimeConfig *cfg) {
+    FILE *f = fopen(cfg_path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = line;
+        char *v = eq + 1;
+        trim_ws(k);
+        trim_ws(v);
+        for (char *p = k; *p; p++) *p = (char)tolower((unsigned char)*p);
+        apply_cfg_line(k, v, cfg);
+    }
+    fclose(f);
+}
+
+static void join_path(char *out, size_t cap, const char *base, const char *rel) {
+    if (!base || base[0] == '\0' || strcmp(base, ".") == 0) {
+        snprintf(out, cap, "%s", rel);
+    } else {
+        size_t blen = strlen(base);
+        char sep = (base[blen - 1] == '/' || base[blen - 1] == '\\') ? '\0' : '/';
+        if (sep) {
+            snprintf(out, cap, "%s/%s", base, rel);
+        } else {
+            snprintf(out, cap, "%s%s", base, rel);
+        }
+    }
+}
+
+static void resolve_exe_dir(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    snprintf(out, cap, ".");
+#ifdef _WIN32
+    char exe[512];
+    DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof(exe));
+    if (n > 0 && n < sizeof(exe)) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '\\');
+        char *fslash = strrchr(exe, '/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
+        if (slash && slash > exe) {
+            *slash = '\0';
+            snprintf(out, cap, "%s", exe);
+        }
+    }
+#else
+    char exe[512];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash && slash > exe) {
+            *slash = '\0';
+            snprintf(out, cap, "%s", exe);
+        }
+    }
+#endif
+}
+
+bool midp_runtime_init(const MidpRuntimeConfig *cfg) {
+    memset(&g_cfg, 0, sizeof(g_cfg));
+    if (cfg) {
+        g_cfg = *cfg;
+    }
+    if (!g_cfg.game_title) g_cfg.game_title = "jar2pocketgo";
+    if (!g_cfg.base_dir || g_cfg.base_dir[0] == '\0' || strcmp(g_cfg.base_dir, ".") == 0) {
+        resolve_exe_dir(g_resolved_base_dir, sizeof(g_resolved_base_dir));
+        g_cfg.base_dir = g_resolved_base_dir;
+    }
+    if (g_cfg.virtual_width <= 0) g_cfg.virtual_width = 240;
+    if (g_cfg.virtual_height <= 0) g_cfg.virtual_height = 320;
+
+    const char *env_headless = getenv("MIDP_HEADLESS");
+    if (env_headless && parse_bool_val(env_headless)) {
+        g_cfg.headless = 1;
+    }
+    const char *env_frames = getenv("MIDP_HEADLESS_FRAMES");
+    if (env_frames) {
+        int nf = atoi(env_frames);
+        if (nf > 0) g_headless_max_frames = (uint32_t)nf;
+    }
+    g_headless_dump_bmp = getenv("MIDP_DUMP_BMP");
+
+    if (!g_cfg.headless) {
+        char log_path[512];
+        join_path(log_path, sizeof(log_path), g_cfg.base_dir, "jar2pocketgo.log");
+#ifndef _WIN32
+        if (freopen(log_path, "w", stderr) != NULL) {
+            setvbuf(stderr, NULL, _IONBF, 0);
+        }
+        install_crash_handlers();
+#else
+        g_diag_log = fopen(log_path, "w");
+#endif
+        midp_diag_log("BOOT", g_cfg.base_dir);
+    }
+
+    char cfg_path[512];
+    char pak_path[512];
+    char res_path[512];
+    char rms_path[512];
+    join_path(cfg_path, sizeof(cfg_path), g_cfg.base_dir, "game.cfg");
+    join_path(pak_path, sizeof(pak_path), g_cfg.base_dir, "data.pak");
+    join_path(res_path, sizeof(res_path), g_cfg.base_dir, "res");
+    join_path(rms_path, sizeof(rms_path), g_cfg.base_dir, "rms");
+
+    load_game_cfg(cfg_path, &g_cfg);
+
+    if (!midp_plat_init(g_cfg.game_title, MIDP_HW_WIDTH, MIDP_HW_HEIGHT,
+                        g_cfg.headless != 0)) {
+        midp_diag_log("ERR", "midp_plat_init failed");
+        return false;
+    }
+    if (!midp_gfx_init(g_cfg.virtual_width, g_cfg.virtual_height,
+                       (MidpScaleMode)g_cfg.scale_mode)) {
+        midp_diag_log("ERR", "midp_gfx_init failed");
+        midp_plat_shutdown();
+        return false;
+    }
+    midp_input_init((MidpSoftkeyPreset)g_cfg.softkey_mode);
+    midp_input_load_cfg(cfg_path);
+    if (!midp_pak_init(pak_path, res_path)) {
+        midp_diag_log("WARN", "data.pak not found or invalid");
+    }
+    midp_rms_init(rms_path);
+    if (!midp_audio_init(g_cfg.audio_enabled != 0, g_cfg.midi_enabled != 0)) {
+        midp_diag_log("WARN", "audio init failed; continuing silent");
+    }
+
+    midp_diag_log("BOOT", "runtime initialized");
+
+    g_quit_requested = false;
+    g_frame_count = 0;
+    g_fps_x10 = 0;
+    g_fps_window_frames = 0;
+    g_fps_window_start_ms = midp_plat_ticks_ms();
+    return true;
+}
+
+void midp_runtime_shutdown(void) {
+    midp_diag_log("BOOT", "runtime shutdown");
+    if (g_headless_dump_bmp && g_headless_dump_bmp[0] != '\0') {
+        midp_gfx_dump_bmp(g_headless_dump_bmp);
+    }
+    midp_audio_shutdown();
+    midp_rms_shutdown();
+    midp_pak_shutdown();
+    midp_gfx_shutdown();
+    midp_plat_shutdown();
+    if (g_diag_log) {
+        fclose(g_diag_log);
+        g_diag_log = NULL;
+    }
+}
+
+bool midp_runtime_tick(void) {
+    bool rotate90 = (midp_gfx_get_scale_mode() == MIDP_SCALE_ROTATE90);
+    if (!midp_plat_poll_events(rotate90)) {
+        g_quit_requested = true;
+    }
+    if (midp_overlay_consume_dirty()) {
+        midp_gfx_present();
+    }
+
+    g_frame_count++;
+    g_fps_window_frames++;
+    uint32_t now = midp_plat_ticks_ms();
+    uint32_t elapsed = now - g_fps_window_start_ms;
+    if (elapsed >= 500u) {
+        g_fps_x10 = (g_fps_window_frames * 10000u) / elapsed;
+        g_fps_window_frames = 0;
+        g_fps_window_start_ms = now;
+    }
+
+    if (g_headless_max_frames > 0 && g_frame_count >= g_headless_max_frames) {
+        g_quit_requested = true;
+    }
+    return !g_quit_requested;
+}
+
+void midp_runtime_request_quit(void) {
+    g_quit_requested = true;
+}
+
+bool midp_runtime_quit_requested(void) {
+    return g_quit_requested;
+}
+
+uint32_t midp_ticks_ms(void) {
+    return midp_plat_ticks_ms();
+}
+
+void midp_sleep_ms(uint32_t ms) {
+    midp_plat_sleep_ms(ms);
+}
+
+void midp_stats_get(MidpRuntimeStats *out_stats) {
+    if (!out_stats) return;
+    uint32_t img_bytes = 0, img_count = 0;
+    midp_image_get_pool_stats(&img_bytes, &img_count);
+    out_stats->fps_x10 = g_fps_x10;
+    out_stats->frame_count = g_frame_count;
+    out_stats->native_image_bytes = img_bytes;
+    out_stats->native_image_count = img_count;
+    out_stats->java_heap_used_bytes = g_java_heap_used;
+    out_stats->java_heap_max_bytes = g_java_heap_max;
+    out_stats->active_threads = g_active_threads;
+}
+
+void midp_stats_set_java_heap(uint32_t used_bytes, uint32_t max_bytes, uint32_t threads) {
+    g_java_heap_used = used_bytes;
+    g_java_heap_max = max_bytes;
+    g_active_threads = threads;
+}
+
+uint8_t midp_core_debug_hud_enabled(void) {
+    return g_cfg.debug_hud;
+}
+
+void midp_core_set_debug_hud(uint8_t enabled) {
+    g_cfg.debug_hud = enabled ? 1 : 0;
+}
