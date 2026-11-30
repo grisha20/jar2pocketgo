@@ -304,7 +304,7 @@ public static class BuildPipeline
             string outExe = Path.Combine(gameDir, $"{slug}.exe");
             var args = new List<string>
             {
-                "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-fno-lto",
+                "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fno-lto",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
                 "-include", impH, "-include", cfgHeader
             };
@@ -329,7 +329,7 @@ public static class BuildPipeline
             var ccArgs = new List<string>
             {
                 "cc", "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
-                "-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
+                "-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
                 "-I", $"{sr}/usr/include",
