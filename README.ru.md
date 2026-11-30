@@ -49,7 +49,9 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` сцены) | 320×240 | Проверено на host (`~111 FPS`), ELF собран | Собирается с первой попытки без правок |
 | **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Проверено на host (`~32 FPS` лимит игры), ELF собран | Полная иерархия костей `.mbac` и таймеры `MidpTimer` |
 | **Devil May Cry 3D** | Mascot Capsule v3 (26 `.mbac`, 16 `.mtra`) | 240×320 | Проверено на host (`18.4 FPS` лимит игры), ELF собран | Скиннинг 123 костей Данте, пополигонные бакеты смешивания, backface culling |
-| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Проверено на host, ELF собран | Увеличен пул изображений (`MIDP_MAX_IMAGES = 8192`) под 1400+ спрайтов |
+| **Tomb Raider: Underworld** | EA / Metaflow / M3G (JSR-184, `SkinnedMesh`) | 360×400 | Проверено на host (`32–37 FPS`), ELF собран | Скиннинг костей `SkinnedMesh` в `Q16.16`, `SLERP`-кватернионы, профиль `360×400` (`6 MB` heap) в `quirks.json` |
+| **Driver: L.A. Undercover** | Gameloft 2.5D / `fillTriangle` / Nokia UI | 240×320 | Проверено на host (`16.1 FPS` лимит игры), ELF собран | Фикс `setjmp`/`volatile` spill-указателей TeaVM (`stack.h` + пост-обработка) и `-fwrapv` для смешивания RGB |
+| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Проверено на host, ELF собран | Увеличен пул изображений (`MIDP_MAX_IMAGES = 8192`) + фикс цвета `-fwrapv` (без бирюзовой каймы) |
 | **FIFA 11** | MIDP 2.0 / LCDUI | 320×240 | Проверено на host (`~62–64 FPS`), ELF собран | Переназначены клавиши в `game.cfg` (`Y=48`, `R1=42`) |
 | **Тест-сьют (`01`–`07`)** | `gfx`, `input-threads`, `rms-pak`, `nokia-ui`, `forms-audio`, `m3g-3d`, `mascot-3d` | 240×320 | **7/7 PASS** (`host` и `miyoo`) | Автопроверка 2D, потоков/GC, `PAK0`/`RMS0`, M3G и Mascot Capsule |
 

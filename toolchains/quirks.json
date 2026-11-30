@@ -70,6 +70,15 @@
       "heapMb": 4
     },
     {
+      "name": "Tomb Raider: Underworld",
+      "matchMidletClass": "Tomb8_3DJava",
+      "matchNameContains": "TR Underworld",
+      "screen": "360x400",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 6
+    },
+    {
       "name": "Siemens Softkeys",
       "matchApi": "Siemens",
       "softkeys": "siemens"

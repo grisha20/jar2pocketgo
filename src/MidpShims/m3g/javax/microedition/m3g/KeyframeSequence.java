@@ -116,8 +116,29 @@ public class KeyframeSequence extends Object3D {
         float alpha = (t1 > t0) ? ((seqTime - (float) t0) / (float) (t1 - t0)) : 0.0f;
         float[] k0 = keyframes[idx];
         float[] k1 = keyframes[idx + 1];
-        for (int c = 0; c < componentCount; c++) {
-            out[c] = k0[c] + (k1[c] - k0[c]) * alpha;
+        if ((interpolationType == SLERP || interpolationType == SQUAD) && componentCount == 4) {
+            float x0 = k0[0], y0 = k0[1], z0 = k0[2], w0 = k0[3];
+            float x1 = k1[0], y1 = k1[1], z1 = k1[2], w1 = k1[3];
+            float dot = x0 * x1 + y0 * y1 + z0 * z1 + w0 * w1;
+            if (dot < 0.0f) {
+                x1 = -x1; y1 = -y1; z1 = -z1; w1 = -w1;
+            }
+            float rx = x0 + (x1 - x0) * alpha;
+            float ry = y0 + (y1 - y0) * alpha;
+            float rz = z0 + (z1 - z0) * alpha;
+            float rw = w0 + (w1 - w0) * alpha;
+            double invLen = Math.sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
+            if (invLen > 1e-6) {
+                float s = (float) (1.0 / invLen);
+                rx *= s; ry *= s; rz *= s; rw *= s;
+            } else {
+                rx = 0.0f; ry = 0.0f; rz = 0.0f; rw = 1.0f;
+            }
+            out[0] = rx; out[1] = ry; out[2] = rz; out[3] = rw;
+        } else {
+            for (int c = 0; c < componentCount; c++) {
+                out[c] = k0[c] + (k1[c] - k0[c]) * alpha;
+            }
         }
         return true;
     }

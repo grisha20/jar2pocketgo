@@ -304,7 +304,7 @@ public static class BuildPipeline
             string outExe = Path.Combine(gameDir, $"{slug}.exe");
             var args = new List<string>
             {
-                "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fno-lto",
+                "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-fno-lto",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
                 "-include", impH, "-include", cfgHeader
             };
@@ -329,7 +329,7 @@ public static class BuildPipeline
             var ccArgs = new List<string>
             {
                 "cc", "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
-                "-std=gnu11", "-O2", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
+                "-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
                 "-I", $"{sr}/usr/include",
@@ -533,8 +533,51 @@ public static class BuildPipeline
             File.WriteAllText(arrayClassC, atxt);
         }
 
+        // Initialize TeaVM_StackFrame.jmpTarget = NULL so uncaught rethrows inside TEAVM_END_TRY never read stale stack pointers
+        string stackH = Path.Combine(cOutDir, "stack.h");
+        if (File.Exists(stackH))
+        {
+            string stxt = File.ReadAllText(stackH);
+            if (!stxt.Contains("TEAVM_ZERO_JMP", StringComparison.Ordinal))
+            {
+                stxt = stxt
+                    .Replace(
+                        "#if TEAVM_USE_SETJMP\r\n#include <setjmp.h>\r\n#endif",
+                        "#if TEAVM_USE_SETJMP\r\n#include <setjmp.h>\r\n#define TEAVM_ZERO_JMP(h) ((h).jmpTarget = NULL)\r\n#else\r\n#define TEAVM_ZERO_JMP(h) ((void)0)\r\n#endif")
+                    .Replace(
+                        "#if TEAVM_USE_SETJMP\n#include <setjmp.h>\n#endif",
+                        "#if TEAVM_USE_SETJMP\n#include <setjmp.h>\n#define TEAVM_ZERO_JMP(h) ((h).jmpTarget = NULL)\n#else\n#define TEAVM_ZERO_JMP(h) ((void)0)\n#endif")
+                    .Replace(
+                        "teavm_shadowStack.header.size = (sz); \\",
+                        "teavm_shadowStack.header.size = (sz); \\\n        TEAVM_ZERO_JMP(teavm_shadowStack.header); \\");
+                File.WriteAllText(stackH, stxt);
+            }
+        }
+
         FixTeaVmSleepPtrBug(cOutDir);
         FixTeaVmMonitorGcBug(cOutDir);
+        FixTeaVmVolatileSpillPtrBug(cOutDir);
+    }
+
+    // TeaVM 0.14.1 C backend bug fix: exception spill variables for reference/pointer locals are emitted as
+    // `volatile void* teavm_spill_N;` (pointer to volatile) instead of `void* volatile teavm_spill_N;` (volatile pointer).
+    // Under Clang -O1/-O2 (both Windows x64 and ARM9), LLVM promotes non-volatile pointer spills to SSA across setjmp(),
+    // producing `undef` on the catch edge and letting SimplifyCFG delete entire catch blocks!
+    private static void FixTeaVmVolatileSpillPtrBug(string cOutDir)
+    {
+        string classesDir = Path.Combine(cOutDir, "classes");
+        if (!Directory.Exists(classesDir)) return;
+        var spillRx = new Regex(@"^([ \t]*)volatile\s+([A-Za-z_][A-Za-z0-9_]*\s*\*+)\s+(teavm_spill_\d+;)", RegexOptions.Multiline);
+        foreach (var file in Directory.GetFiles(classesDir, "*.c", SearchOption.AllDirectories))
+        {
+            string txt = File.ReadAllText(file);
+            if (!txt.Contains("teavm_spill_", StringComparison.Ordinal)) continue;
+            string updated = spillRx.Replace(txt, "$1$2 volatile $3");
+            if (!ReferenceEquals(updated, txt) && updated != txt)
+            {
+                File.WriteAllText(file, updated);
+            }
+        }
     }
 
     // TeaVM 0.14.1 C backend GC bug fix: Object$Monitor pointers packed into TeaVM_Object.hash

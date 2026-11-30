@@ -228,9 +228,19 @@ public final class Graphics3D {
             if (node instanceof Mesh) {
                 Mesh mesh = (Mesh) node;
                 VertexBuffer vb = mesh.getVertexBuffer();
+                int[] posOverride = null;
+                short[] normOverride = null;
+                if (mesh instanceof SkinnedMesh && vb != null) {
+                    SkinnedMesh sm = (SkinnedMesh) mesh;
+                    sm.updateSkin(lightingActive);
+                    posOverride = sm.skinnedPositionsQ16();
+                    if (lightingActive) {
+                        normOverride = sm.skinnedNormalsQ14();
+                    }
+                }
                 int subCount = mesh.getSubmeshCount();
                 for (int i = 0; i < subCount; i++) {
-                    render(vb, mesh.getIndexBuffer(i), mesh.getAppearance(i), acc);
+                    renderMeshSubmesh(vb, posOverride, normOverride, mesh.getIndexBuffer(i), mesh.getAppearance(i), acc, -1);
                 }
             } else if (node instanceof Sprite3D) {
                 renderSprite3D((Sprite3D) node, acc);
@@ -334,9 +344,14 @@ public final class Graphics3D {
     }
 
     public void render(VertexBuffer vertices, IndexBuffer triangles, Appearance appearance, Transform transform, int scope) {
+        renderMeshSubmesh(vertices, null, null, triangles, appearance, transform, scope);
+    }
+
+    private void renderMeshSubmesh(VertexBuffer vertices, int[] posOverride, short[] normOverride,
+                                   IndexBuffer triangles, Appearance appearance, Transform transform, int scope) {
         if (targetHandle < 0 || vertices == null || triangles == null) return;
 
-        int[] posQ16 = vertices.flattenPositionsQ16();
+        int[] posQ16 = (posOverride != null) ? posOverride : vertices.flattenPositionsQ16();
         short[] idxU16 = triangles.internalTrianglesU16();
         int vCount = vertices.getVertexCount();
         if (posQ16 == null || idxU16 == null || vCount <= 0 || idxU16.length < 3) return;
@@ -384,7 +399,7 @@ public final class Graphics3D {
                     matDiffuseColor = mat.getColor(Material.DIFFUSE);
                 }
                 if (lightingActive) {
-                    normsQ14 = vertices.flattenNormalsQ14();
+                    normsQ14 = (normOverride != null) ? normOverride : vertices.flattenNormalsQ14();
                     if (normsQ14 != null) {
                         needLighting = true;
                         if (blendMode != 1 && texHandle != 0 && texBlendAllowsModulate(appearance.getTexture(0))) {

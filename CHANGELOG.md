@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### TeaVM C Backend, M3G `SkinnedMesh` & Headless Tooling
+- Fixed TeaVM 0.14.1 C backend `setjmp`/exception handling (`FixTeaVmVolatileSpillPtrBug` rewrites `volatile T*` to `T* volatile` so Clang `-O2` preserves spill pointers across `setjmp()`, plus `TEAVM_ZERO_JMP` initialization in `stack.h`).
+- Added `-fwrapv -fno-strict-aliasing` to TeaVM `all.c` compilation flags (`host` & `miyoo`), matching JVM 32-bit two's-complement wrap semantics and fixing Clang `-O2` red-channel bit-23 truncation (`0x00FF0000 -> 0x007F0000`) in Gameloft's RGB blend helper (*Driver: L.A. Undercover*, *Asphalt 4*).
+- Implemented M3G `SkinnedMesh` skeletal bone skinning in `Q16.16` fixed-point (`SkinnedMesh.java` + `Graphics3D.java`), general 4×4 `Transform.invert()`, full ancestor chain traversal in `Node.getTransformTo()`, and shortest-arc normalized quaternion interpolation for `SLERP`/`SQUAD` in `KeyframeSequence.java`.
+- Added **Tomb Raider: Underworld** quirk profile (`360×400`, `heapMb: 6`) in `toolchains/quirks.json` and deterministic headless input/snapshot scripting (`MIDP_HEADLESS_KEYS`, `MIDP_HEADLESS_SNAP_PREFIX`, `MIDP_HEADLESS_SNAPS`) in `midp_core.c`.
+- Verified **Tomb Raider: Underworld** (`32–37 FPS` on `host`, `tr_underworld.elf` built) and **Driver: L.A. Undercover** (`host` & `driver.elf`).
+
 ### M3G 1.1 & ARM9 Performance
 - Implemented full M3G 1.1 scene graph & ray-picking support: `RayIntersection`, local-space Möller–Trumbore `Group.pick()` with cached per-mesh AABB culling, `Object3D/Group/World.find(int)`, `Mesh/Group.duplicate()`, `Light.getIntensity()`, and `Loader.load(String)` via `PakResources` with `ExternalReference` (`case 255`).
 - Upgraded `Transformable` to unit quaternion orientation with direct matrix construction, `compositeDirty` caching, and identity-parent zero-copy traversal in `Graphics3D`.

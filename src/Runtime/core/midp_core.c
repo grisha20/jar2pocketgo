@@ -94,6 +94,108 @@ extern void midp_image_get_pool_stats(uint32_t *out_bytes, uint32_t *out_count);
 /* Optional headless automation controls */
 static uint32_t g_headless_max_frames = 0;
 static const char *g_headless_dump_bmp = NULL;
+static const char *g_headless_snap_prefix = NULL;
+
+typedef struct {
+    uint32_t press_frame;
+    uint32_t release_frame;
+    MidpPhysicalButton btn;
+} HeadlessKeyStep;
+
+#define MAX_HEADLESS_STEPS 32
+static HeadlessKeyStep g_headless_keys[MAX_HEADLESS_STEPS];
+static int32_t g_headless_key_count = 0;
+static uint32_t g_headless_snaps[MAX_HEADLESS_STEPS];
+static int32_t g_headless_snap_count = 0;
+
+static bool parse_headless_btn(const char *s, MidpPhysicalButton *out) {
+    static const struct { const char *name; MidpPhysicalButton btn; } tbl[] = {
+        { "UP", MIDP_BTN_UP }, { "DOWN", MIDP_BTN_DOWN },
+        { "LEFT", MIDP_BTN_LEFT }, { "RIGHT", MIDP_BTN_RIGHT },
+        { "A", MIDP_BTN_A }, { "B", MIDP_BTN_B },
+        { "X", MIDP_BTN_X }, { "Y", MIDP_BTN_Y },
+        { "L1", MIDP_BTN_L1 }, { "R1", MIDP_BTN_R1 },
+        { "L2", MIDP_BTN_L2 }, { "R2", MIDP_BTN_R2 },
+        { "START", MIDP_BTN_START }, { "SELECT", MIDP_BTN_SELECT }
+    };
+    for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); i++) {
+        if (strcmp(s, tbl[i].name) == 0) {
+            *out = tbl[i].btn;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void init_headless_scripts(void) {
+    g_headless_key_count = 0;
+    g_headless_snap_count = 0;
+    const char *keys_env = getenv("MIDP_HEADLESS_KEYS");
+    if (keys_env && keys_env[0] != '\0') {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "%s", keys_env);
+        char *p = buf;
+        while (p && *p && g_headless_key_count < MAX_HEADLESS_STEPS) {
+            char *comma = strchr(p, ',');
+            if (comma) *comma = '\0';
+            char *colon = strchr(p, ':');
+            if (colon) {
+                *colon = '\0';
+                uint32_t f = (uint32_t)strtoul(p, NULL, 10);
+                char *bname = colon + 1;
+                uint32_t dur = 4u;
+                char *colon2 = strchr(bname, ':');
+                if (colon2) {
+                    *colon2 = '\0';
+                    uint32_t d = (uint32_t)strtoul(colon2 + 1, NULL, 10);
+                    if (d > 0) dur = d;
+                }
+                MidpPhysicalButton btn;
+                if (f > 0 && parse_headless_btn(bname, &btn)) {
+                    g_headless_keys[g_headless_key_count].press_frame = f;
+                    g_headless_keys[g_headless_key_count].release_frame = f + dur;
+                    g_headless_keys[g_headless_key_count].btn = btn;
+                    g_headless_key_count++;
+                }
+            }
+            p = comma ? (comma + 1) : NULL;
+        }
+    }
+    g_headless_snap_prefix = getenv("MIDP_HEADLESS_SNAP_PREFIX");
+    const char *snaps_env = getenv("MIDP_HEADLESS_SNAPS");
+    if (g_headless_snap_prefix && snaps_env && snaps_env[0] != '\0') {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "%s", snaps_env);
+        char *p = buf;
+        while (p && *p && g_headless_snap_count < MAX_HEADLESS_STEPS) {
+            char *comma = strchr(p, ',');
+            if (comma) *comma = '\0';
+            uint32_t f = (uint32_t)strtoul(p, NULL, 10);
+            if (f > 0) g_headless_snaps[g_headless_snap_count++] = f;
+            p = comma ? (comma + 1) : NULL;
+        }
+    }
+}
+
+static void step_headless_scripts(bool rotate90) {
+    if (!g_cfg.headless) return;
+    for (int32_t i = 0; i < g_headless_key_count; i++) {
+        if (g_frame_count == g_headless_keys[i].press_frame) {
+            midp_input_on_physical_button(g_headless_keys[i].btn, true, rotate90);
+        } else if (g_frame_count == g_headless_keys[i].release_frame) {
+            midp_input_on_physical_button(g_headless_keys[i].btn, false, rotate90);
+        }
+    }
+    for (int32_t i = 0; i < g_headless_snap_count; i++) {
+        if (g_frame_count == g_headless_snaps[i] && g_headless_snap_prefix &&
+            strlen(g_headless_snap_prefix) < 512) {
+            char path[600];
+            snprintf(path, sizeof(path), "%s_%u.bmp",
+                     g_headless_snap_prefix, (unsigned)g_frame_count);
+            midp_gfx_dump_bmp(path);
+        }
+    }
+}
 
 void midp_diag_log(const char *category, const char *detail) {
     fprintf(stderr, "[jar2pocketgo:%s] %s\n",
@@ -248,6 +350,9 @@ bool midp_runtime_init(const MidpRuntimeConfig *cfg) {
         if (nf > 0) g_headless_max_frames = (uint32_t)nf;
     }
     g_headless_dump_bmp = getenv("MIDP_DUMP_BMP");
+    if (g_cfg.headless) {
+        init_headless_scripts();
+    }
 
     if (!g_cfg.headless) {
         char log_path[512];
@@ -331,6 +436,7 @@ bool midp_runtime_tick(void) {
     }
 
     g_frame_count++;
+    step_headless_scripts(rotate90);
     g_fps_window_frames++;
     uint32_t now = midp_plat_ticks_ms();
     uint32_t elapsed = now - g_fps_window_start_ms;

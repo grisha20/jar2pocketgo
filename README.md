@@ -49,7 +49,9 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` scenes) | 320×240 | Verified on host (`~111 FPS`), ELF built | Builds cleanly out of the box |
 | **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Verified on host (`~32 FPS` game cap), ELF built | Full `.mbac` skeletal hierarchy & `MidpTimer` support |
 | **Devil May Cry 3D** | Mascot Capsule v3 (26 `.mbac`, 16 `.mtra`) | 240×320 | Verified on host (`18.4 FPS` game cap), ELF built | 123-bone skeletal skinning, per-polygon material blend buckets, backface culling |
-| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Verified on host, ELF built | Expanded native image pool (`MIDP_MAX_IMAGES = 8192`) for 1400+ sprites |
+| **Tomb Raider: Underworld** | EA / Metaflow / M3G (JSR-184, `SkinnedMesh`) | 360×400 | Verified on host (`32–37 FPS`), ELF built | `Q16.16` `SkinnedMesh` skeletal bone skinning, shortest-arc `SLERP`, `quirks.json` profile (`360×400`, `6 MB` heap) |
+| **Driver: L.A. Undercover** | Gameloft 2.5D scanlines / `fillTriangle` / Nokia UI | 240×320 | Verified on host (`16.1 FPS` game cap), ELF built | Fixed TeaVM `setjmp` volatile spill pointers (`stack.h` + post-pass) & `-fwrapv` red-channel RGB interpolation |
+| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Verified on host, ELF built | Expanded native image pool (`MIDP_MAX_IMAGES = 8192`) & `-fwrapv` RGB blend fix (no cyan border) |
 | **FIFA 11** | MIDP 2.0 / LCDUI | 320×240 | Verified on host (`~62–64 FPS`), ELF built | Custom keymap in `game.cfg` (`Y=48`, `R1=42`) |
 | **Synthetic Test Suite (`01`–`07`)** | `gfx`, `input-threads`, `rms-pak`, `nokia-ui`, `forms-audio`, `m3g-3d`, `mascot-3d` | 240×320 | **7/7 PASS** (`host` & `miyoo`) | Regression suite covering 2D, threads/GC, `PAK0`/`RMS0`, M3G, Mascot Capsule |
 

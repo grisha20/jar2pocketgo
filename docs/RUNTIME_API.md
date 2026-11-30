@@ -51,4 +51,6 @@ The 2D runtime core is split into 6 **C99** modules (`-Wall -Wextra -Werror`) ta
 
 * `MIDP_HEADLESS=1` — run without creating a Win32 window;
 * `MIDP_HEADLESS_FRAMES=<N>` — exit with code `0` after `N` frames;
+* `MIDP_HEADLESS_KEYS="<frame>:<BTN>[:<dur>],..."` — press `BTN` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`) on `<frame>` for `<dur>` frames (default `4`);
+* `MIDP_HEADLESS_SNAP_PREFIX=<prefix>` & `MIDP_HEADLESS_SNAPS="<f1>,<f2>,..."` — dump `<prefix>_<frame>.bmp` at specified frames;
 * `MIDP_DUMP_BMP=<path.bmp>` — dump the final framebuffer to BMP before exit.

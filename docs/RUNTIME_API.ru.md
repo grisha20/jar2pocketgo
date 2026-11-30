@@ -49,4 +49,6 @@
 
 * `MIDP_HEADLESS=1` — запуск без окна Win32;
 * `MIDP_HEADLESS_FRAMES=<N>` — выход с кодом `0` после `N` кадров;
+* `MIDP_HEADLESS_KEYS="<frame>:<BTN>[:<dur>],..."` — нажать кнопку `BTN` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`) на кадре `<frame>` на `<dur>` кадров (по умолчанию `4`);
+* `MIDP_HEADLESS_SNAP_PREFIX=<prefix>` и `MIDP_HEADLESS_SNAPS="<f1>,<f2>,..."` — сохранять `<prefix>_<frame>.bmp` на заданных кадрах;
 * `MIDP_DUMP_BMP=<path.bmp>` — сохранение финального RGB-буфера перед завершением работы.
