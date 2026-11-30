@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0 — 2026-11-30
+
 ### TeaVM C Backend, M3G `SkinnedMesh` & Headless Tooling
 - Fixed TeaVM 0.14.1 C backend `setjmp`/exception handling (`FixTeaVmVolatileSpillPtrBug` rewrites `volatile T*` to `T* volatile` so Clang `-O2` preserves spill pointers across `setjmp()`, plus `TEAVM_ZERO_JMP` initialization in `stack.h`).
 - Added `-fwrapv -fno-strict-aliasing` to TeaVM `all.c` compilation flags (`host` & `miyoo`), matching JVM 32-bit two's-complement wrap semantics and fixing Clang `-O2` red-channel bit-23 truncation (`0x00FF0000 -> 0x007F0000`) in Gameloft's RGB blend helper (*Driver: L.A. Undercover*, *Asphalt 4*).
