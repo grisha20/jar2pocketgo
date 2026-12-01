@@ -49,13 +49,13 @@ public static class BuildPipeline
 
         // 2. Sanitize JAR in-memory (no .class extraction on Windows FS)
         string sanitizedJar = Path.Combine(workDir, "game_sanitized.jar");
-        int rewritten = JarSanitizer.CreateSanitizedJar(opts.JarPath, sanitizedJar);
+        int rewritten = JarSanitizer.CreateSanitizedJar(opts.JarPath, sanitizedJar, out var dynamicClasses);
 
         // 3. Codegen BootstrapMain.java + game_config_gen.h
         string bootDir = Path.Combine(workDir, "boot");
         Directory.CreateDirectory(bootDir);
         string bootJava = Path.Combine(bootDir, "BootstrapMain.java");
-        File.WriteAllText(bootJava, BootstrapCodegen.GenerateBootstrapJava(info, opts), utf8NoBom);
+        File.WriteAllText(bootJava, BootstrapCodegen.GenerateBootstrapJava(info, opts, dynamicClasses), utf8NoBom);
         string cfgHeader = Path.Combine(workDir, "game_config_gen.h");
         File.WriteAllText(cfgHeader, BootstrapCodegen.GenerateConfigHeader(info, opts), utf8NoBom);
 
@@ -89,6 +89,7 @@ public static class BuildPipeline
             "--min-heap", minHeap.ToString(),
             "--max-heap", opts.HeapMb.ToString(),
             "-O", "2",
+            "-m",
             "BootstrapMain"
         });
         RunProcess("java", teavmArgs, paths.ProjectRoot);
@@ -335,7 +336,7 @@ public static class BuildPipeline
 
             var ccArgs = new List<string>
             {
-                "cc", "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
+                "cc", "-target", "thumb-linux-musleabi", "-mcpu=arm926ej_s", "-mfloat-abi=soft",
                 "-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers",
@@ -510,17 +511,34 @@ public static class BuildPipeline
                 """);
         }
 
-        // Safe Unix virtualAlloc in memory.c (fd = -1, PROT_READ|PROT_WRITE, calloc fallback)
+        // Safe Unix virtualAlloc + MADV_DONTNEED virtualUncommit in memory.c (fd = -1, PROT_READ|PROT_WRITE, calloc fallback)
         string memC = Path.Combine(cOutDir, "memory.c");
         if (File.Exists(memC))
         {
-            string mtxt = File.ReadAllText(memC);
-            mtxt = mtxt.Replace(
-                "return mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);",
-                "void *p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n        if (p == MAP_FAILED) p = calloc(1, (size_t)size);\n        return p;")
+            string mtxt = File.ReadAllText(memC).Replace("\r\n", "\n");
+            mtxt = mtxt
+                .Replace(
+                    "    static void* teavm_virtualAlloc(int64_t size) {\n        return mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);\n    }",
+                    "    static int teavm_mmap_fallback = 0;\n    static void* teavm_virtualAlloc(int64_t size) {\n        void *p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n        if (p == MAP_FAILED) { teavm_mmap_fallback = 1; p = calloc(1, (size_t)size); }\n        return p;\n    }")
+                .Replace(
+                    "    static void teavm_virtualUncommit(void* address, int64_t size) {\n        (void)address; (void)size;\n    }\n\n    static int64_t teavm_pageSize()",
+                    "    static void teavm_virtualUncommit(void* address, int64_t size) {\n    #if defined(__linux__) && !defined(MADV_DONTNEED)\n    #define MADV_DONTNEED 4\n    #endif\n    #ifdef MADV_DONTNEED\n        if (!teavm_mmap_fallback && address != NULL && size > 0) {\n            madvise(address, (size_t)size, MADV_DONTNEED);\n        }\n    #else\n        (void)address; (void)size;\n    #endif\n    }\n\n    static int64_t teavm_pageSize()")
                 .Replace("mprotect(address, size, PROT_READ | PROT_WRITE);", "(void)address; (void)size;")
                 .Replace("mprotect(address, size, PROT_NONE);", "(void)address; (void)size;");
             File.WriteAllText(memC, mtxt);
+        }
+
+        // Move TeaVM callsite metadata tables (~625 KB in large apps) from dirty .data into read-only .rodata
+        string callsitesC = Path.Combine(cOutDir, "callsites.c");
+        if (File.Exists(callsitesC))
+        {
+            string ctxt = File.ReadAllText(callsitesC).Replace("\r\n", "\n");
+            ctxt = ctxt
+                .Replace("static TeaVM_MethodLocation methodLocations_teavm_callSites[", "static const TeaVM_MethodLocation methodLocations_teavm_callSites[")
+                .Replace("static TeaVM_ExceptionHandler exceptionHandlers_teavm_callSites[", "static const TeaVM_ExceptionHandler exceptionHandlers_teavm_callSites[")
+                .Replace("static TeaVM_CallSiteLocation callSiteLocations_teavm_callSites[", "static const TeaVM_CallSiteLocation callSiteLocations_teavm_callSites[")
+                .Replace("\nTeaVM_CallSite teavm_callSites[", "\nconst TeaVM_CallSite teavm_callSites[");
+            File.WriteAllText(callsitesC, ctxt);
         }
 
         // Enforce 8-byte alignment and 8-byte stride on teavm_dynamicClassPool (required by TEAVM_PACK_CLASS >> 3 on 32-bit ARM)
@@ -540,29 +558,44 @@ public static class BuildPipeline
             File.WriteAllText(arrayClassC, atxt);
         }
 
-        // Initialize TeaVM_StackFrame.jmpTarget = NULL so uncaught rethrows inside TEAVM_END_TRY never read stale stack pointers
+        // Initialize TeaVM_StackFrame.jmpTarget = NULL and callSiteId = -1 by default,
+        // and mark callsite descriptors const (compacting sparse call sites when obfuscated/-m is active).
         string stackH = Path.Combine(cOutDir, "stack.h");
         if (File.Exists(stackH))
         {
-            string stxt = File.ReadAllText(stackH);
+            string stxt = File.ReadAllText(stackH).Replace("\r\n", "\n");
+            stxt = stxt
+                .Replace("    TeaVM_MethodLocation* method;", "    const TeaVM_MethodLocation* method;")
+                .Replace("    struct TeaVM_CallSiteLocation* next;", "    const struct TeaVM_CallSiteLocation* next;")
+                .Replace("    struct TeaVM_ExceptionHandler* next;", "    const struct TeaVM_ExceptionHandler* next;")
+                .Replace("    TeaVM_ExceptionHandler* firstHandler;\n    TeaVM_CallSiteLocation* location;",
+                         "    const TeaVM_ExceptionHandler* firstHandler;\n    const TeaVM_CallSiteLocation* location;")
+                .Replace("    extern TeaVM_CallSite teavm_callSites[];", "    extern const TeaVM_CallSite teavm_callSites[];");
             if (!stxt.Contains("TEAVM_ZERO_JMP", StringComparison.Ordinal))
             {
                 stxt = stxt
-                    .Replace(
-                        "#if TEAVM_USE_SETJMP\r\n#include <setjmp.h>\r\n#endif",
-                        "#if TEAVM_USE_SETJMP\r\n#include <setjmp.h>\r\n#define TEAVM_ZERO_JMP(h) ((h).jmpTarget = NULL)\r\n#else\r\n#define TEAVM_ZERO_JMP(h) ((void)0)\r\n#endif")
                     .Replace(
                         "#if TEAVM_USE_SETJMP\n#include <setjmp.h>\n#endif",
                         "#if TEAVM_USE_SETJMP\n#include <setjmp.h>\n#define TEAVM_ZERO_JMP(h) ((h).jmpTarget = NULL)\n#else\n#define TEAVM_ZERO_JMP(h) ((void)0)\n#endif")
                     .Replace(
                         "teavm_shadowStack.header.size = (sz); \\",
-                        "teavm_shadowStack.header.size = (sz); \\\n        TEAVM_ZERO_JMP(teavm_shadowStack.header); \\");
-                File.WriteAllText(stackH, stxt);
+                        "teavm_shadowStack.header.size = (sz); \\\n        teavm_shadowStack.header.callSiteId = -1; \\\n        TEAVM_ZERO_JMP(teavm_shadowStack.header); \\");
             }
+            if (CompactCallSitesIfObfuscated(cOutDir))
+            {
+                stxt = stxt
+                    .Replace("    extern const TeaVM_CallSite teavm_callSites[];",
+                             "    extern const TeaVM_CallSite* teavm_find_callsite(int32_t id);")
+                    .Replace("    #define TEAVM_FIND_CALLSITE(id, frame) (teavm_callSites + id)",
+                             "    #define TEAVM_FIND_CALLSITE(id, frame) teavm_find_callsite(id)");
+            }
+            File.WriteAllText(stackH, stxt);
         }
 
+        StripDeadCallSites(cOutDir);
         FixTeaVmSleepPtrBug(cOutDir);
         FixTeaVmMonitorGcBug(cOutDir);
+        InstrumentTeaVmGcProfiler(cOutDir);
         FixTeaVmVolatileSpillPtrBug(cOutDir);
         FixTeaVmArm32AlignmentBug(cOutDir);
     }
@@ -620,7 +653,8 @@ public static class BuildPipeline
         var arrayTotalSizeRx = new Regex(
             @"(TEAVM_ALIGN\([^;\n]*\(void\*\)\s*\(intptr_t\)\s*sizeof\(TeaVM_Array\)[^;\n]*,\s*)sizeof\(void\*\)");
 
-        string allocatorC = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime", "Allocator.c");
+        string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
+        string allocatorC = ResolveRuntimeCFile(runtimeClassesDir, "@uallocator.c", "Allocator.c");
         if (File.Exists(allocatorC))
         {
             string txt = File.ReadAllText(allocatorC);
@@ -631,7 +665,7 @@ public static class BuildPipeline
             }
         }
 
-        string gcC = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime", "GC.c");
+        string gcC = ResolveRuntimeCFile(runtimeClassesDir, "@ug@uc.c", "GC.c");
         if (File.Exists(gcC))
         {
             string txt = File.ReadAllText(gcC);
@@ -681,13 +715,20 @@ public static class BuildPipeline
         }
     }
 
+    private static string ResolveRuntimeCFile(string runtimeClassesDir, string escapedName, string legacyName)
+    {
+        string escaped = Path.Combine(runtimeClassesDir, escapedName);
+        return File.Exists(escaped) ? escaped : Path.Combine(runtimeClassesDir, legacyName);
+    }
+
     // TeaVM 0.14.1 C backend GC bug fix: Object$Monitor pointers packed into TeaVM_Object.hash
     // (bit 0x80000000 set) were neither traced during GC marking nor updated during compaction.
     // Without this, any GC after creating a monitor (e.g. audio worker Thread lock) leaves a dangling
     // packed pointer in obj->hash that crashes/throws IllegalStateException on subsequent monitorEnterSync.
     private static void FixTeaVmMonitorGcBug(string cOutDir)
     {
-        string gcC = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime", "GC.c");
+        string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
+        string gcC = ResolveRuntimeCFile(runtimeClassesDir, "@ug@uc.c", "GC.c");
         if (!File.Exists(gcC)) return;
 
         string txt = File.ReadAllText(gcC);
@@ -774,6 +815,317 @@ public static class BuildPipeline
         {
             File.WriteAllText(gcC, txt);
         }
+    }
+
+    private static void InstrumentTeaVmGcProfiler(string cOutDir)
+    {
+        string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
+        string gcC = ResolveRuntimeCFile(runtimeClassesDir, "@ug@uc.c", "GC.c");
+        if (!File.Exists(gcC)) return;
+
+        string txt = File.ReadAllText(gcC).Replace("\r\n", "\n");
+        if (txt.Contains("midp_profile_add_gc", StringComparison.Ordinal)) return;
+
+        string updated = txt.Replace(
+            "    meth_otr_GC_doCollectGarbage();",
+            "    if (midp_profile_enabled()) { uint32_t _gc_t0 = midp_ticks_ms(); int32_t _gc_full = sfld_otr_GC_isFullGC; meth_otr_GC_doCollectGarbage(); midp_profile_add_gc(midp_ticks_ms() - _gc_t0, _gc_full); } else { meth_otr_GC_doCollectGarbage(); }");
+        if (updated != txt)
+        {
+            File.WriteAllText(gcC, updated);
+        }
+    }
+
+    private static bool CompactCallSitesIfObfuscated(string cOutDir)
+    {
+        string callsitesC = Path.Combine(cOutDir, "callsites.c");
+        if (!File.Exists(callsitesC)) return false;
+        string txt = File.ReadAllText(callsitesC).Replace("\r\n", "\n");
+        if (txt.Contains("callSiteLocations_teavm_callSites", StringComparison.Ordinal)) return false;
+
+        int arrDecl = txt.IndexOf("\nconst TeaVM_CallSite teavm_callSites[", StringComparison.Ordinal);
+        if (arrDecl < 0) return false;
+        int braceOpen = txt.IndexOf("= {", arrDecl, StringComparison.Ordinal);
+        if (braceOpen < 0) return false;
+        int braceClose = txt.IndexOf("\n};", braceOpen, StringComparison.Ordinal);
+        if (braceClose < 0) return false;
+
+        var sparse = new List<(int Id, string HandlerExpr)>();
+        int idx = 0;
+        int pos = braceOpen + 3;
+        while (pos < braceClose)
+        {
+            int nl = txt.IndexOf('\n', pos);
+            if (nl < 0 || nl > braceClose) nl = braceClose;
+            string line = txt.Substring(pos, nl - pos).Trim();
+            pos = nl + 1;
+            if (line.Length == 0) continue;
+            if (line.Contains(".firstHandler = ", StringComparison.Ordinal))
+            {
+                int fh = line.IndexOf(".firstHandler = ", StringComparison.Ordinal) + ".firstHandler = ".Length;
+                int comma = line.IndexOf(',', fh);
+                if (comma > fh)
+                {
+                    string hExpr = line.Substring(fh, comma - fh).Trim();
+                    if (hExpr != "NULL")
+                    {
+                        sparse.Add((idx, hExpr));
+                    }
+                }
+                idx++;
+            }
+        }
+
+        var sb = new StringBuilder(txt.Length - (braceClose - arrDecl) + sparse.Count * 96 + 512);
+        sb.Append(txt, 0, arrDecl);
+        sb.Append("\nstatic const TeaVM_CallSite teavm_empty_callsite = { .firstHandler = NULL, .location = NULL };\n");
+        if (sparse.Count > 0)
+        {
+            sb.Append("typedef struct { int32_t id; const TeaVM_CallSite site; } TeaVM_SparseCallSite;\n");
+            sb.Append("static const TeaVM_SparseCallSite teavm_sparse_callsites[] = {\n");
+            foreach (var item in sparse)
+            {
+                sb.Append("    { ").Append(item.Id)
+                  .Append(", { .firstHandler = ").Append(item.HandlerExpr)
+                  .Append(", .location = NULL } },\n");
+            }
+            sb.Append("};\n");
+            sb.Append(
+                "const TeaVM_CallSite* teavm_find_callsite(int32_t id) {\n" +
+                "    int32_t lo = 0;\n" +
+                "    int32_t hi = (int32_t)(sizeof(teavm_sparse_callsites) / sizeof(teavm_sparse_callsites[0])) - 1;\n" +
+                "    while (lo <= hi) {\n" +
+                "        int32_t mid = lo + ((hi - lo) >> 1);\n" +
+                "        int32_t mid_id = teavm_sparse_callsites[mid].id;\n" +
+                "        if (mid_id == id) return &teavm_sparse_callsites[mid].site;\n" +
+                "        if (mid_id < id) lo = mid + 1; else hi = mid - 1;\n" +
+                "    }\n" +
+                "    return &teavm_empty_callsite;\n" +
+                "}\n");
+        }
+        else
+        {
+            sb.Append(
+                "const TeaVM_CallSite* teavm_find_callsite(int32_t id) {\n" +
+                "    (void)id;\n" +
+                "    return &teavm_empty_callsite;\n" +
+                "}\n");
+        }
+        sb.Append(txt, braceClose + 3, txt.Length - (braceClose + 3));
+        File.WriteAllText(callsitesC, sb.ToString());
+        return true;
+    }
+
+    private static bool IsIdentChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    private static void StripDeadCallSites(string cOutDir)
+    {
+        string classesDir = Path.Combine(cOutDir, "classes");
+        if (!Directory.Exists(classesDir)) return;
+
+        foreach (var file in Directory.GetFiles(classesDir, "*.c", SearchOption.AllDirectories))
+        {
+            string txt = File.ReadAllText(file);
+            if (!txt.Contains("TEAVM_WITH_CALL_SITE_ID", StringComparison.Ordinal) &&
+                !txt.Contains("TEAVM_CALL_SITE(", StringComparison.Ordinal))
+                continue;
+
+            txt = txt.Replace("\r\n", "\n");
+            var outSb = new StringBuilder(txt.Length);
+            int copyFrom = 0;
+            int n = txt.Length;
+            int braceDepth = 0;
+            bool inFunc = false;
+            int funcBodyStart = 0;
+
+            for (int i = 0; i < n; i++)
+            {
+                char c = txt[i];
+                if (c == '"' || c == '\'')
+                {
+                    char q = c;
+                    i++;
+                    while (i < n)
+                    {
+                        if (txt[i] == '\\') { i += 2; continue; }
+                        if (txt[i] == q) break;
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '/' && i + 1 < n)
+                {
+                    if (txt[i + 1] == '/')
+                    {
+                        while (i < n && txt[i] != '\n') i++;
+                        continue;
+                    }
+                    if (txt[i + 1] == '*')
+                    {
+                        i += 2;
+                        while (i + 1 < n && !(txt[i] == '*' && txt[i + 1] == '/')) i++;
+                        i++;
+                        continue;
+                    }
+                }
+                if (c == '{')
+                {
+                    if (braceDepth == 0)
+                    {
+                        int back = i - 1;
+                        while (back >= 0 && char.IsWhiteSpace(txt[back])) back--;
+                        if (back >= 0 && txt[back] == ')')
+                        {
+                            inFunc = true;
+                            funcBodyStart = i + 1;
+                        }
+                    }
+                    braceDepth++;
+                }
+                else if (c == '}')
+                {
+                    braceDepth--;
+                    if (braceDepth == 0 && inFunc)
+                    {
+                        inFunc = false;
+                        int funcBodyEnd = i;
+                        if (txt.IndexOf("TEAVM_TRY", funcBodyStart, funcBodyEnd - funcBodyStart, StringComparison.Ordinal) < 0 &&
+                            (txt.IndexOf("TEAVM_WITH_CALL_SITE_ID", funcBodyStart, funcBodyEnd - funcBodyStart, StringComparison.Ordinal) >= 0 ||
+                             txt.IndexOf("TEAVM_CALL_SITE(", funcBodyStart, funcBodyEnd - funcBodyStart, StringComparison.Ordinal) >= 0))
+                        {
+                            outSb.Append(txt, copyFrom, funcBodyStart - copyFrom);
+                            outSb.Append(StripCallSitesInBody(txt, funcBodyStart, funcBodyEnd));
+                            copyFrom = funcBodyEnd;
+                        }
+                    }
+                }
+            }
+
+            if (copyFrom > 0)
+            {
+                outSb.Append(txt, copyFrom, n - copyFrom);
+                File.WriteAllText(file, outSb.ToString());
+            }
+        }
+    }
+
+    private static string StripCallSitesInBody(string src, int start, int end)
+    {
+        const string withMacro = "TEAVM_WITH_CALL_SITE_ID(";
+        const string stmtMacro = "TEAVM_CALL_SITE(";
+        var sb = new StringBuilder(end - start);
+        var closeDepths = new Stack<int>();
+        int parenDepth = 0;
+
+        for (int i = start; i < end; i++)
+        {
+            char c = src[i];
+            if (c == '"' || c == '\'')
+            {
+                char q = c;
+                sb.Append(q);
+                i++;
+                while (i < end)
+                {
+                    char sc = src[i];
+                    sb.Append(sc);
+                    if (sc == '\\' && i + 1 < end)
+                    {
+                        i++;
+                        sb.Append(src[i]);
+                    }
+                    else if (sc == q)
+                    {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+
+            if (c == 'T' && (i == start || !IsIdentChar(src[i - 1])))
+            {
+                if (i + withMacro.Length <= end && string.CompareOrdinal(src, i, withMacro, 0, withMacro.Length) == 0)
+                {
+                    int p = i + withMacro.Length;
+                    int argDepth = 1;
+                    while (p < end && argDepth > 0)
+                    {
+                        char pc = src[p];
+                        if (pc == '"' || pc == '\'')
+                        {
+                            char q = pc;
+                            p++;
+                            while (p < end)
+                            {
+                                if (src[p] == '\\') { p += 2; continue; }
+                                if (src[p] == q) break;
+                                p++;
+                            }
+                        }
+                        else if (pc == '(') argDepth++;
+                        else if (pc == ')') argDepth--;
+                        else if (pc == ',' && argDepth == 1) break;
+                        p++;
+                    }
+                    if (p < end && src[p] == ',')
+                    {
+                        p++;
+                        while (p < end && (src[p] == ' ' || src[p] == '\t')) p++;
+                        closeDepths.Push(parenDepth);
+                        sb.Append('(');
+                        parenDepth++;
+                        i = p - 1;
+                        continue;
+                    }
+                }
+                else if (i + stmtMacro.Length <= end && string.CompareOrdinal(src, i, stmtMacro, 0, stmtMacro.Length) == 0)
+                {
+                    int p = i + stmtMacro.Length;
+                    int argDepth = 1;
+                    while (p < end && argDepth > 0)
+                    {
+                        char pc = src[p];
+                        if (pc == '"' || pc == '\'')
+                        {
+                            char q = pc;
+                            p++;
+                            while (p < end)
+                            {
+                                if (src[p] == '\\') { p += 2; continue; }
+                                if (src[p] == q) break;
+                                p++;
+                            }
+                        }
+                        else if (pc == '(') argDepth++;
+                        else if (pc == ')') argDepth--;
+                        p++;
+                    }
+                    int after = p;
+                    while (after < end && (src[after] == ' ' || src[after] == '\t')) after++;
+                    if (after < end && src[after] == ';')
+                    {
+                        i = after;
+                        continue;
+                    }
+                    sb.Append("(void)0");
+                    i = p - 1;
+                    continue;
+                }
+            }
+
+            if (c == '(') parenDepth++;
+            else if (c == ')')
+            {
+                parenDepth--;
+                if (closeDepths.Count > 0 && closeDepths.Peek() == parenDepth)
+                {
+                    closeDepths.Pop();
+                }
+            }
+            sb.Append(c);
+        }
+
+        return sb.ToString();
     }
 
     // Workaround for TeaVM 0.14.1 CoroutineTransformation bug where a void* local

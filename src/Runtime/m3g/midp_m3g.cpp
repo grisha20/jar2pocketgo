@@ -1,5 +1,7 @@
 #include "midp_m3g_imports.h"
 #include "../gfx/midp_gfx.h"
+#include "../core/midp_core.h"
+#include "../platform/midp_platform.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -1270,6 +1272,8 @@ void midp_3d_bind_target(int32_t img_handle, int32_t clear_color_flag,
     ensure_rcp_lut();
     MidpImage *dst = midp_image_slot_mut(img_handle);
     if (!dst || !dst->rgb565) return;
+    bool prof = midp_profile_enabled();
+    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
     g_ctx.target_handle = img_handle;
     ensure_zbuf(dst->width, dst->height);
 
@@ -1290,6 +1294,9 @@ void midp_3d_bind_target(int32_t img_handle, int32_t clear_color_flag,
         size_t n = static_cast<size_t>(g_ctx.zbuf_w) * static_cast<size_t>(g_ctx.zbuf_h);
         memset(g_ctx.zbuf, 0xFF, n * sizeof(uint16_t));
     }
+    if (prof) {
+        midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
+    }
 }
 
 void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
@@ -1304,6 +1311,9 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
     int32_t vy1 = (g_ctx.vp_y + g_ctx.vp_h > dst->height) ? dst->height : (g_ctx.vp_y + g_ctx.vp_h);
     if (vx0 >= vx1 || vy0 >= vy1) return;
 
+    bool prof = midp_profile_enabled();
+    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
+
     uint16_t bg_c565 = midp_argb_to_565(bg_argb);
     const MidpImage *src = (img_handle > 0) ? midp_image_get(img_handle) : nullptr;
     if (!src || !src->rgb565 || src->width <= 0 || src->height <= 0 || crop_w <= 0 || crop_h <= 0) {
@@ -1311,6 +1321,7 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
             uint16_t *row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width);
             for (int32_t dx = vx0; dx < vx1; dx++) row[dx] = bg_c565;
         }
+        if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
         return;
     }
 
@@ -1330,6 +1341,7 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
             const uint16_t *src_row = src->rgb565 + static_cast<size_t>(sy) * static_cast<size_t>(src->width) + sx0;
             memcpy(dst_row, src_row, static_cast<size_t>(span) * sizeof(uint16_t));
         }
+        if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
         return;
     }
 
@@ -1364,6 +1376,7 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
             }
         }
     }
+    if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
 }
 
 void midp_3d_set_viewport(int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -1424,6 +1437,9 @@ void midp_3d_draw_triangles(
     int32_t cx0 = g_ctx.vp_x < 0 ? 0 : g_ctx.vp_x;
     int32_t cx1 = (g_ctx.vp_x + g_ctx.vp_w > dst->width) ? dst->width : (g_ctx.vp_x + g_ctx.vp_w);
     if (cx0 >= cx1 || cy0 >= cy1) return;
+
+    bool prof = midp_profile_enabled();
+    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
 
     RasterParams rp;
     rp.dst = dst;
@@ -1564,6 +1580,9 @@ void midp_3d_draw_triangles(
         }
 
         emit_screen_triangle(rp, cy0, cy1, cx0, cx1, cull_mode, sv[0], sv[1], sv[2]);
+    }
+    if (prof) {
+        midp_profile_add_3d(midp_plat_ticks_ms() - t0, 1u, static_cast<uint32_t>(index_count / 3));
     }
 }
 

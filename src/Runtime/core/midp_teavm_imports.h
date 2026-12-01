@@ -1,6 +1,7 @@
 #ifndef MIDP_TEAVM_IMPORTS_H
 #define MIDP_TEAVM_IMPORTS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -17,6 +18,9 @@ void midp_c_request_quit(void);
 int32_t midp_c_ticks_ms(void);
 void midp_c_sleep_ms(int32_t ms);
 void midp_c_report_heap(int32_t used_bytes, int32_t max_bytes, int32_t threads);
+bool midp_profile_enabled(void);
+uint32_t midp_ticks_ms(void);
+void midp_profile_add_gc(uint32_t dt_ms, int32_t is_full);
 void midp_c_log_once(int32_t code, void *msg_utf8, int32_t len);
 void midp_c_present(void);
 int32_t midp_c_virt_width(void);

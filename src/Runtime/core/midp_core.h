@@ -77,6 +77,12 @@ void midp_sleep_ms(uint32_t ms);
 void midp_stats_get(MidpRuntimeStats *out_stats);
 void midp_stats_set_java_heap(uint32_t used_bytes, uint32_t max_bytes, uint32_t threads);
 
+bool midp_profile_enabled(void);
+void midp_profile_add_3d(uint32_t dt_ms, uint32_t draws, uint32_t tris);
+void midp_profile_add_draw_rgb(uint32_t dt_ms);
+void midp_profile_add_present(uint32_t total_ms, uint32_t blit_ms);
+void midp_profile_add_gc(uint32_t dt_ms, int32_t is_full);
+
 #ifdef __cplusplus
 }
 #endif

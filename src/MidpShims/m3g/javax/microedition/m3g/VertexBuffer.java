@@ -103,25 +103,52 @@ public class VertexBuffer extends Object3D {
         int[] out = new int[n * 3];
         byte[] b = positions.internalBytes();
         short[] s = positions.internalShorts();
-        float sc = posScale * 65536.0f;
-        float b0 = posBias[0] * 65536.0f;
-        float b1 = posBias[1] * 65536.0f;
-        float b2 = posBias[2] * 65536.0f;
-        if (b != null) {
-            for (int i = 0; i < n; i++) {
-                int base = i * comp;
-                int dst = i * 3;
-                out[dst]     = (int) (b[base] * sc + b0);
-                out[dst + 1] = (comp >= 2) ? (int) (b[base + 1] * sc + b1) : (int) b1;
-                out[dst + 2] = (comp >= 3) ? (int) (b[base + 2] * sc + b2) : (int) b2;
+        if (Math.abs(posScale) < 131072.0f && Math.abs(posBias[0]) < 131072.0f &&
+            Math.abs(posBias[1]) < 131072.0f && Math.abs(posBias[2]) < 131072.0f) {
+            long scQ32 = Transform.floatToQ32(posScale);
+            long b0Q32 = Transform.floatToQ32(posBias[0]);
+            long b1Q32 = Transform.floatToQ32(posBias[1]);
+            long b2Q32 = Transform.floatToQ32(posBias[2]);
+            int b1Q16 = (int) (b1Q32 >> 16);
+            int b2Q16 = (int) (b2Q32 >> 16);
+            if (b != null) {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i * 3;
+                    out[dst]     = (int) ((b[base] * scQ32 + b0Q32) >> 16);
+                    out[dst + 1] = (comp >= 2) ? (int) ((b[base + 1] * scQ32 + b1Q32) >> 16) : b1Q16;
+                    out[dst + 2] = (comp >= 3) ? (int) ((b[base + 2] * scQ32 + b2Q32) >> 16) : b2Q16;
+                }
+            } else {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i * 3;
+                    out[dst]     = (int) ((s[base] * scQ32 + b0Q32) >> 16);
+                    out[dst + 1] = (comp >= 2) ? (int) ((s[base + 1] * scQ32 + b1Q32) >> 16) : b1Q16;
+                    out[dst + 2] = (comp >= 3) ? (int) ((s[base + 2] * scQ32 + b2Q32) >> 16) : b2Q16;
+                }
             }
         } else {
-            for (int i = 0; i < n; i++) {
-                int base = i * comp;
-                int dst = i * 3;
-                out[dst]     = (int) (s[base] * sc + b0);
-                out[dst + 1] = (comp >= 2) ? (int) (s[base + 1] * sc + b1) : (int) b1;
-                out[dst + 2] = (comp >= 3) ? (int) (s[base + 2] * sc + b2) : (int) b2;
+            float sc = posScale * 65536.0f;
+            float b0 = posBias[0] * 65536.0f;
+            float b1 = posBias[1] * 65536.0f;
+            float b2 = posBias[2] * 65536.0f;
+            if (b != null) {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i * 3;
+                    out[dst]     = (int) (b[base] * sc + b0);
+                    out[dst + 1] = (comp >= 2) ? (int) (b[base + 1] * sc + b1) : (int) b1;
+                    out[dst + 2] = (comp >= 3) ? (int) (b[base + 2] * sc + b2) : (int) b2;
+                }
+            } else {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i * 3;
+                    out[dst]     = (int) (s[base] * sc + b0);
+                    out[dst + 1] = (comp >= 2) ? (int) (s[base + 1] * sc + b1) : (int) b1;
+                    out[dst + 2] = (comp >= 3) ? (int) (s[base + 2] * sc + b2) : (int) b2;
+                }
             }
         }
         cachedPosQ16 = out;
@@ -158,22 +185,44 @@ public class VertexBuffer extends Object3D {
         int[] out = new int[n * 2];
         byte[] b = va.internalBytes();
         short[] s = va.internalShorts();
-        float sc = tcScale[index] * 65536.0f;
-        float b0 = tcBias[index][0] * 65536.0f;
-        float b1 = tcBias[index][1] * 65536.0f;
-        if (b != null) {
-            for (int i = 0; i < n; i++) {
-                int base = i * comp;
-                int dst = i << 1;
-                out[dst]     = (int) (b[base] * sc + b0);
-                out[dst + 1] = (comp >= 2) ? (int) (b[base + 1] * sc + b1) : (int) b1;
+        if (Math.abs(tcScale[index]) < 131072.0f && Math.abs(tcBias[index][0]) < 131072.0f && Math.abs(tcBias[index][1]) < 131072.0f) {
+            long scQ32 = Transform.floatToQ32(tcScale[index]);
+            long b0Q32 = Transform.floatToQ32(tcBias[index][0]);
+            long b1Q32 = Transform.floatToQ32(tcBias[index][1]);
+            int b1Q16 = (int) (b1Q32 >> 16);
+            if (b != null) {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i << 1;
+                    out[dst]     = (int) ((b[base] * scQ32 + b0Q32) >> 16);
+                    out[dst + 1] = (comp >= 2) ? (int) ((b[base + 1] * scQ32 + b1Q32) >> 16) : b1Q16;
+                }
+            } else {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i << 1;
+                    out[dst]     = (int) ((s[base] * scQ32 + b0Q32) >> 16);
+                    out[dst + 1] = (comp >= 2) ? (int) ((s[base + 1] * scQ32 + b1Q32) >> 16) : b1Q16;
+                }
             }
         } else {
-            for (int i = 0; i < n; i++) {
-                int base = i * comp;
-                int dst = i << 1;
-                out[dst]     = (int) (s[base] * sc + b0);
-                out[dst + 1] = (comp >= 2) ? (int) (s[base + 1] * sc + b1) : (int) b1;
+            float sc = tcScale[index] * 65536.0f;
+            float b0 = tcBias[index][0] * 65536.0f;
+            float b1 = tcBias[index][1] * 65536.0f;
+            if (b != null) {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i << 1;
+                    out[dst]     = (int) (b[base] * sc + b0);
+                    out[dst + 1] = (comp >= 2) ? (int) (b[base + 1] * sc + b1) : (int) b1;
+                }
+            } else {
+                for (int i = 0; i < n; i++) {
+                    int base = i * comp;
+                    int dst = i << 1;
+                    out[dst]     = (int) (s[base] * sc + b0);
+                    out[dst + 1] = (comp >= 2) ? (int) (s[base + 1] * sc + b1) : (int) b1;
+                }
             }
         }
         cachedUvQ16[index] = out;

@@ -5,7 +5,34 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 
 public final class PakResources {
+    public interface ClassFactory {
+        Object create();
+    }
+
+    private static final int MAX_REGISTERED_CLASSES = 64;
+    private static final String[] regNames = new String[MAX_REGISTERED_CLASSES];
+    private static final Class<?>[] regClasses = new Class<?>[MAX_REGISTERED_CLASSES];
+    private static final ClassFactory[] regFactories = new ClassFactory[MAX_REGISTERED_CLASSES];
+    private static int regCount = 0;
+
     private PakResources() {}
+
+    public static void registerClass(String name, Class<?> cls, ClassFactory factory) {
+        if (name == null || cls == null) return;
+        for (int i = 0; i < regCount; i++) {
+            if (name.equals(regNames[i])) {
+                regClasses[i] = cls;
+                regFactories[i] = factory;
+                return;
+            }
+        }
+        if (regCount < MAX_REGISTERED_CLASSES) {
+            regNames[regCount] = name;
+            regClasses[regCount] = cls;
+            regFactories[regCount] = factory;
+            regCount++;
+        }
+    }
 
     public static byte[] readAllBytes(String path) {
         if (path == null || path.length() == 0) return null;
@@ -57,6 +84,11 @@ public final class PakResources {
     /* Target for rewritten Class.forName(String) calls (avoids TeaVM C backend ClassInfo.rewind error) */
     public static Class<?> forName(String className) throws ClassNotFoundException {
         if (className == null) throw new ClassNotFoundException("null");
+        for (int i = 0; i < regCount; i++) {
+            if (className.equals(regNames[i])) {
+                return regClasses[i];
+            }
+        }
         if ("java.lang.Class".equals(className)) return Class.class;
         if ("java.lang.Object".equals(className)) return Object.class;
         if ("java.lang.String".equals(className)) return String.class;
@@ -65,5 +97,22 @@ public final class PakResources {
         if ("javax.microedition.midlet.MIDlet".equals(className)) return javax.microedition.midlet.MIDlet.class;
         if ("com.nokia.mid.ui.FullCanvas".equals(className)) return com.nokia.mid.ui.FullCanvas.class;
         return Object.class;
+    }
+
+    /* Target for rewritten Class.newInstance() calls */
+    public static Object newInstance(Class<?> cls) throws InstantiationException, IllegalAccessException {
+        if (cls == null) throw new InstantiationException("null");
+        for (int i = 0; i < regCount; i++) {
+            if (cls == regClasses[i] || cls.equals(regClasses[i])) {
+                if (regFactories[i] != null) {
+                    return regFactories[i].create();
+                }
+                throw new InstantiationException(regNames[i]);
+            }
+        }
+        if (cls == Object.class || cls.equals(Object.class)) {
+            return new Object();
+        }
+        throw new InstantiationException(cls.getName());
     }
 }

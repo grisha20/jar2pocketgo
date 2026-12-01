@@ -6,10 +6,11 @@ namespace Jar2PocketGo.Codegen;
 
 public static class BootstrapCodegen
 {
-    public static string GenerateBootstrapJava(JarInspectionResult info, BuildOptions opts)
+    public static string GenerateBootstrapJava(JarInspectionResult info, BuildOptions opts, IReadOnlyList<string>? dynamicClasses = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("import jar2pocketgo.MidpRuntime;");
+        sb.AppendLine("import jar2pocketgo.PakResources;");
         sb.AppendLine("import javax.microedition.midlet.MIDlet;");
         sb.AppendLine();
         sb.AppendLine("public final class BootstrapMain {");
@@ -43,6 +44,24 @@ public static class BootstrapCodegen
         sb.Append($"\", {opts.Width}, {opts.Height}, {scaleId}, {softkeyId}, ");
         sb.Append($"{(opts.AudioEnabled ? 1 : 0)}, {(opts.MidiEnabled ? 1 : 0)}, {(opts.DebugHud ? 1 : 0)})) return;");
         sb.AppendLine();
+        if (dynamicClasses != null)
+        {
+            foreach (string clsName in dynamicClasses)
+            {
+                if (string.IsNullOrWhiteSpace(clsName)) continue;
+                sb.Append("        PakResources.registerClass(\"");
+                sb.Append(EscapeJava(clsName));
+                sb.Append("\", ");
+                sb.Append(clsName);
+                sb.Append(".class, new PakResources.ClassFactory() { public Object create() { return new ");
+                sb.Append(clsName);
+                sb.AppendLine("(); } });");
+            }
+        }
+        if (info.Requires3D)
+        {
+            sb.AppendLine("        PakResources.registerClass(\"javax.microedition.m3g.Graphics3D\", javax.microedition.m3g.Graphics3D.class, null);");
+        }
         sb.AppendLine("        MIDlet midlet = null;");
         sb.AppendLine("        try {");
         sb.Append("            midlet = new ");

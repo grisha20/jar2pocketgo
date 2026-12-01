@@ -88,6 +88,19 @@ static uint32_t g_java_heap_used = 0;
 static uint32_t g_java_heap_max = 0;
 static uint32_t g_active_threads = 1;
 
+static uint8_t g_profile_enabled = 0;
+static uint32_t g_prof_win_start_ms = 0;
+static uint32_t g_prof_win_frames = 0;
+static uint32_t g_prof_3d_ms = 0;
+static uint32_t g_prof_3d_calls = 0;
+static uint32_t g_prof_3d_tris = 0;
+static uint32_t g_prof_draw_rgb_ms = 0;
+static uint32_t g_prof_present_ms = 0;
+static uint32_t g_prof_blit_ms = 0;
+static uint32_t g_prof_gc_ms = 0;
+static uint32_t g_prof_gc_count = 0;
+static uint32_t g_prof_gc_full = 0;
+
 /* Provided by midp_image.c */
 extern void midp_image_get_pool_stats(uint32_t *out_bytes, uint32_t *out_count);
 
@@ -344,6 +357,8 @@ bool midp_runtime_init(const MidpRuntimeConfig *cfg) {
     if (env_headless && parse_bool_val(env_headless)) {
         g_cfg.headless = 1;
     }
+    const char *env_profile = getenv("MIDP_PROFILE");
+    g_profile_enabled = (env_profile && parse_bool_val(env_profile)) ? 1u : 0u;
     const char *env_frames = getenv("MIDP_HEADLESS_FRAMES");
     if (env_frames) {
         int nf = atoi(env_frames);
@@ -407,6 +422,17 @@ bool midp_runtime_init(const MidpRuntimeConfig *cfg) {
     g_fps_x10 = 0;
     g_fps_window_frames = 0;
     g_fps_window_start_ms = midp_plat_ticks_ms();
+    g_prof_win_start_ms = g_fps_window_start_ms;
+    g_prof_win_frames = 0;
+    g_prof_3d_ms = 0;
+    g_prof_3d_calls = 0;
+    g_prof_3d_tris = 0;
+    g_prof_draw_rgb_ms = 0;
+    g_prof_present_ms = 0;
+    g_prof_blit_ms = 0;
+    g_prof_gc_ms = 0;
+    g_prof_gc_count = 0;
+    g_prof_gc_full = 0;
     return true;
 }
 
@@ -444,6 +470,35 @@ bool midp_runtime_tick(void) {
         g_fps_x10 = (g_fps_window_frames * 10000u) / elapsed;
         g_fps_window_frames = 0;
         g_fps_window_start_ms = now;
+    }
+
+    if (g_profile_enabled) {
+        g_prof_win_frames++;
+        uint32_t p_elapsed = now - g_prof_win_start_ms;
+        if (p_elapsed >= 2000u) {
+            uint32_t prof_fps_x10 = (g_prof_win_frames * 10000u) / p_elapsed;
+            uint32_t accounted = g_prof_3d_ms + g_prof_draw_rgb_ms + g_prof_present_ms + g_prof_gc_ms;
+            uint32_t other_ms = (p_elapsed > accounted) ? (p_elapsed - accounted) : 0u;
+            fprintf(stderr,
+                    "[PROF] fps=%u.%u frames=%u elapsed=%ums 3d=%ums(calls=%u,tris=%u) drawrgb=%ums present=%ums(blit=%ums) gc=%ums(n=%u,full=%u) other=%ums\n",
+                    prof_fps_x10 / 10u, prof_fps_x10 % 10u,
+                    g_prof_win_frames, p_elapsed,
+                    g_prof_3d_ms, g_prof_3d_calls, g_prof_3d_tris,
+                    g_prof_draw_rgb_ms, g_prof_present_ms, g_prof_blit_ms,
+                    g_prof_gc_ms, g_prof_gc_count, g_prof_gc_full, other_ms);
+            fflush(stderr);
+            g_prof_win_start_ms = now;
+            g_prof_win_frames = 0;
+            g_prof_3d_ms = 0;
+            g_prof_3d_calls = 0;
+            g_prof_3d_tris = 0;
+            g_prof_draw_rgb_ms = 0;
+            g_prof_present_ms = 0;
+            g_prof_blit_ms = 0;
+            g_prof_gc_ms = 0;
+            g_prof_gc_count = 0;
+            g_prof_gc_full = 0;
+        }
     }
 
     if (g_headless_max_frames > 0 && g_frame_count >= g_headless_max_frames) {
@@ -493,4 +548,29 @@ uint8_t midp_core_debug_hud_enabled(void) {
 
 void midp_core_set_debug_hud(uint8_t enabled) {
     g_cfg.debug_hud = enabled ? 1 : 0;
+}
+
+bool midp_profile_enabled(void) {
+    return g_profile_enabled != 0u;
+}
+
+void midp_profile_add_3d(uint32_t dt_ms, uint32_t draws, uint32_t tris) {
+    g_prof_3d_ms += dt_ms;
+    g_prof_3d_calls += draws;
+    g_prof_3d_tris += tris;
+}
+
+void midp_profile_add_draw_rgb(uint32_t dt_ms) {
+    g_prof_draw_rgb_ms += dt_ms;
+}
+
+void midp_profile_add_present(uint32_t total_ms, uint32_t blit_ms) {
+    g_prof_present_ms += total_ms;
+    g_prof_blit_ms += blit_ms;
+}
+
+void midp_profile_add_gc(uint32_t dt_ms, int32_t is_full) {
+    g_prof_gc_ms += dt_ms;
+    g_prof_gc_count++;
+    if (is_full) g_prof_gc_full++;
 }

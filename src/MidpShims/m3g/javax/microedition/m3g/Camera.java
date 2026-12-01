@@ -44,4 +44,8 @@ public class Camera extends Node {
         if (transform != null) transform.set(proj);
         return PERSPECTIVE;
     }
+
+    int[] internalProjQ16() {
+        return proj.toQ16();
+    }
 }

@@ -27,6 +27,9 @@ static int32_t g_dst_y0 = 0;
 static int32_t g_dst_w = MIDP_HW_WIDTH;
 static int32_t g_dst_h = MIDP_HW_HEIGHT;
 static bool g_lut_dirty = true;
+static bool g_hw_fb_border_dirty = true;
+static bool g_prev_overlay_open = false;
+static uint8_t g_prev_debug_hud = 0;
 
 static inline uint16_t avg_rgb565_fast(uint16_t a, uint16_t b) {
     /* Exact branchless 50/50 RGB565 average; avg(a, a) == a */
@@ -50,6 +53,7 @@ static inline uint16_t downscale_pair_565(uint16_t a, uint16_t b) {
 
 static void rebuild_scale_luts(void) {
     g_lut_dirty = false;
+    g_hw_fb_border_dirty = true;
     int32_t src_w = (g_scale_mode == MIDP_SCALE_ROTATE90) ? g_virt_h : g_virt_w;
     int32_t src_h = (g_scale_mode == MIDP_SCALE_ROTATE90) ? g_virt_w : g_virt_h;
     if (src_w <= 0) src_w = 1;
@@ -116,6 +120,9 @@ bool midp_gfx_init(int32_t virtual_w, int32_t virtual_h, MidpScaleMode scale_mod
     g_virt_h = (virtual_h > 0) ? virtual_h : 320;
     g_scale_mode = scale_mode;
     g_lut_dirty = true;
+    g_hw_fb_border_dirty = true;
+    g_prev_overlay_open = false;
+    g_prev_debug_hud = 0;
     memset(g_hw_fb, 0, sizeof(g_hw_fb));
     return midp_image_init_screen(g_virt_w, g_virt_h);
 }
@@ -568,21 +575,35 @@ void midp_draw_rgb(const MidpGraphics *g, const int32_t *rgb_data, int32_t offse
     int32_t ry1 = (dy0 + h < cy1) ? (dy0 + h) : cy1;
     if (rx0 >= rx1 || ry0 >= ry1) return;
 
-    for (int32_t py = ry0; py < ry1; py++) {
-        int32_t srow = offset + (py - dy0) * scanlength + (rx0 - dx0);
-        uint16_t *dp = dst->rgb565 + (size_t)py * (size_t)dst->width + (size_t)rx0;
-        int32_t span = rx1 - rx0;
-        for (int32_t i = 0; i < span; i++) {
-            uint32_t argb = (uint32_t)rgb_data[srow + i];
-            uint16_t fg = midp_argb_to_565(argb);
-            if (!process_alpha) {
-                dp[i] = fg;
-            } else {
-                uint8_t a = (uint8_t)((argb >> 24) & 0xFFu);
-                if (a >= 252u) dp[i] = fg;
-                else if (a > 3u) dp[i] = blend_rgb565_a8(fg, dp[i], a);
+    bool prof = midp_profile_enabled();
+    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
+
+    if (!process_alpha) {
+        for (int32_t py = ry0; py < ry1; py++) {
+            int32_t srow = offset + (py - dy0) * scanlength + (rx0 - dx0);
+            uint16_t *dp = dst->rgb565 + (size_t)py * (size_t)dst->width + (size_t)rx0;
+            int32_t span = rx1 - rx0;
+            for (int32_t i = 0; i < span; i++) {
+                dp[i] = midp_argb_to_565((uint32_t)rgb_data[srow + i]);
             }
         }
+    } else {
+        for (int32_t py = ry0; py < ry1; py++) {
+            int32_t srow = offset + (py - dy0) * scanlength + (rx0 - dx0);
+            uint16_t *dp = dst->rgb565 + (size_t)py * (size_t)dst->width + (size_t)rx0;
+            int32_t span = rx1 - rx0;
+            for (int32_t i = 0; i < span; i++) {
+                uint32_t argb = (uint32_t)rgb_data[srow + i];
+                uint32_t a = (argb >> 24) & 0xFFu;
+                if (a <= 3u) continue;
+                uint16_t fg = midp_argb_to_565(argb);
+                if (a >= 252u) dp[i] = fg;
+                else dp[i] = blend_rgb565_a8(fg, dp[i], (uint8_t)a);
+            }
+        }
+    }
+    if (prof) {
+        midp_profile_add_draw_rgb(midp_plat_ticks_ms() - t0);
     }
 }
 
@@ -650,14 +671,30 @@ static void draw_debug_hud(void) {
 void midp_gfx_present(void) {
     const MidpImage *scr = midp_image_get(0);
     if (!scr || !scr->rgb565) return;
+    bool prof = midp_profile_enabled();
+    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
     if (g_lut_dirty) rebuild_scale_luts();
 
-    /* Clear letterbox borders using 32-bit writes */
-    if (g_dst_x0 > 0 || g_dst_y0 > 0 || g_dst_w < MIDP_HW_WIDTH || g_dst_h < MIDP_HW_HEIGHT) {
+    bool overlay_open = midp_overlay_is_open();
+    uint8_t dbg_hud = midp_core_debug_hud_enabled();
+    bool has_borders = (g_dst_x0 > 0 || g_dst_y0 > 0 || g_dst_w < MIDP_HW_WIDTH || g_dst_h < MIDP_HW_HEIGHT);
+    if (has_borders && (g_hw_fb_border_dirty || (g_prev_overlay_open && !overlay_open) || (g_prev_debug_hud && !dbg_hud))) {
         uint32_t *fb32 = (uint32_t *)g_hw_fb;
         int32_t words = (MIDP_HW_WIDTH * MIDP_HW_HEIGHT) >> 1;
         for (int32_t i = 0; i < words; i++) fb32[i] = 0;
+        g_hw_fb_border_dirty = false;
+    } else if (has_borders && dbg_hud && g_dst_x0 > 0) {
+        int32_t right_x = g_dst_x0 + g_dst_w;
+        for (int32_t y = 0; y < 10; y++) {
+            uint16_t *row = g_hw_fb + (size_t)y * MIDP_HW_WIDTH;
+            memset(row, 0, (size_t)g_dst_x0 * sizeof(uint16_t));
+            if (right_x < MIDP_HW_WIDTH) {
+                memset(row + right_x, 0, (size_t)(MIDP_HW_WIDTH - right_x) * sizeof(uint16_t));
+            }
+        }
     }
+    g_prev_overlay_open = overlay_open;
+    g_prev_debug_hud = dbg_hud;
 
     if (g_scale_mode == MIDP_SCALE_ROTATE90) {
         /* Rotate 90 deg CCW or CW so 240x320 vertical games fill 320x240 naturally:
@@ -720,7 +757,12 @@ void midp_gfx_present(void) {
     if (midp_overlay_is_open()) {
         midp_overlay_render(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
     }
+    uint32_t tb0 = prof ? midp_plat_ticks_ms() : 0u;
     midp_plat_blit_rgb565(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
+    if (prof) {
+        uint32_t t1 = midp_plat_ticks_ms();
+        midp_profile_add_present(t1 - t0, t1 - tb0);
+    }
 }
 
 uint16_t *midp_gfx_hw_framebuffer(void) {

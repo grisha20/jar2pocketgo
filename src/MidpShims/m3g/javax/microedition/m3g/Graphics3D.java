@@ -2,6 +2,7 @@ package javax.microedition.m3g;
 
 import jar2pocketgo.Native3DBridge;
 import jar2pocketgo.NativeBridge;
+import java.util.Hashtable;
 import javax.microedition.lcdui.Graphics;
 import org.teavm.interop.Address;
 
@@ -41,6 +42,24 @@ public final class Graphics3D {
 
     public static Graphics3D getInstance() {
         return INSTANCE;
+    }
+
+    public static Hashtable<String, Object> getProperties() {
+        Hashtable<String, Object> props = new Hashtable<String, Object>();
+        props.put("supportAntialiasing", Boolean.FALSE);
+        props.put("supportTrueColor", Boolean.TRUE);
+        props.put("supportDithering", Boolean.FALSE);
+        props.put("supportMipmapping", Boolean.FALSE);
+        props.put("supportPerspectiveCorrection", Boolean.TRUE);
+        props.put("supportLocalCameraLighting", Boolean.FALSE);
+        props.put("maxLights", Integer.valueOf(8));
+        props.put("maxViewportWidth", Integer.valueOf(1024));
+        props.put("maxViewportHeight", Integer.valueOf(1024));
+        props.put("maxViewportDimension", Integer.valueOf(1024));
+        props.put("maxTextureDimension", Integer.valueOf(512));
+        props.put("maxSpriteCropDimension", Integer.valueOf(512));
+        props.put("numTextureUnits", Integer.valueOf(1));
+        return props;
     }
 
     public void bindTarget(Object target) {
@@ -124,9 +143,7 @@ public final class Graphics3D {
             Native3DBridge.setCamera(Address.ofData(projQ16), Address.ofData(viewQ16));
             return;
         }
-        scratchProj.setIdentity();
-        camera.getProjection(scratchProj);
-        projQ16 = scratchProj.toQ16();
+        projQ16 = camera.internalProjQ16();
 
         if (transform != null) {
             scratchView.set(transform);
@@ -399,6 +416,7 @@ public final class Graphics3D {
                 if (b == CompositingMode.ALPHA) blendMode = 1;
                 else if (b == CompositingMode.ALPHA_ADD) blendMode = 3;
                 else if (b == CompositingMode.MODULATE || b == CompositingMode.MODULATE_X2) blendMode = 2;
+                else if (b == CompositingMode.REPLACE && cm.getAlphaThreshold() > 0.0f) blendMode = 1;
             }
             PolygonMode pm = appearance.getPolygonMode();
             if (pm != null) {

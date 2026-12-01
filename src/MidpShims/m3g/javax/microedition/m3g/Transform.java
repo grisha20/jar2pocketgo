@@ -152,10 +152,36 @@ public class Transform {
         q16Dirty = true;
     }
 
+    static int floatToQ16(float f) {
+        int bits = Float.floatToRawIntBits(f);
+        if ((bits & 0x7FFFFFFF) > 0x7F800000) return 0;
+        int exp = ((bits >>> 23) & 0xFF) - 127;
+        if (exp < -16) return 0;
+        int sign = bits & 0x80000000;
+        if (exp >= 15) return sign != 0 ? Integer.MIN_VALUE : Integer.MAX_VALUE;
+        int mant = (bits & 0x007FFFFF) | 0x00800000;
+        int shift = exp - 7;
+        int mag = (shift >= 0) ? (mant << shift) : (mant >>> -shift);
+        return sign != 0 ? -mag : mag;
+    }
+
+    static long floatToQ32(float f) {
+        int bits = Float.floatToRawIntBits(f);
+        if ((bits & 0x7FFFFFFF) > 0x7F800000) return 0L;
+        int exp = ((bits >>> 23) & 0xFF) - 127;
+        if (exp < -32) return 0L;
+        int sign = bits & 0x80000000;
+        if (exp >= 31) return sign != 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
+        long mant = (bits & 0x007FFFFFL) | 0x00800000L;
+        int shift = exp + 9;
+        long mag = (shift >= 0) ? (mant << shift) : (mant >>> -shift);
+        return sign != 0 ? -mag : mag;
+    }
+
     public int[] toQ16() {
         if (q16Dirty) {
             for (int i = 0; i < 16; i++) {
-                q16[i] = (int)(m[i] * 65536.0f);
+                q16[i] = floatToQ16(m[i]);
             }
             q16Dirty = false;
         }

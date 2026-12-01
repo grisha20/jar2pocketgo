@@ -7,9 +7,19 @@ namespace Jar2PocketGo.Pipeline;
 
 public static class JarSanitizer
 {
-    private sealed record ClassMeta(string Name, string? SuperName, List<string> Interfaces, List<(string Name, string Desc)> Fields);
+    private sealed record ClassMeta(
+        string Name,
+        string? SuperName,
+        List<string> Interfaces,
+        List<(string Name, string Desc)> Fields,
+        bool IsPublicConcreteWithDefaultCtor,
+        bool CallsClassForName,
+        List<string> StringLiterals);
 
-    public static int CreateSanitizedJar(string srcJarPath, string dstJarPath)
+    public static int CreateSanitizedJar(string srcJarPath, string dstJarPath) =>
+        CreateSanitizedJar(srcJarPath, dstJarPath, out _);
+
+    public static int CreateSanitizedJar(string srcJarPath, string dstJarPath, out List<string> dynamicClasses)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(dstJarPath)!);
         if (File.Exists(dstJarPath)) File.Delete(dstJarPath);
@@ -49,6 +59,26 @@ public static class JarSanitizer
             declaredFields[meta.Name] = new HashSet<(string Name, string Desc)>(meta.Fields);
             declaredFieldNames[meta.Name] = new HashSet<string>(meta.Fields.Select(f => f.Name), StringComparer.Ordinal);
         }
+
+        var instantiableByInternal = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var meta in metas)
+        {
+            if (meta.IsPublicConcreteWithDefaultCtor && !meta.Name.Contains('$'))
+                instantiableByInternal.Add(meta.Name);
+        }
+        var dynamicSet = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var meta in metas)
+        {
+            if (!meta.CallsClassForName) continue;
+            foreach (var lit in meta.StringLiterals)
+            {
+                if (string.IsNullOrEmpty(lit)) continue;
+                string internalCand = lit.Replace('.', '/');
+                if (instantiableByInternal.Contains(internalCand))
+                    dynamicSet.Add(internalCand.Replace('/', '.'));
+            }
+        }
+        dynamicClasses = dynamicSet.ToList();
 
         // Pass 1b: disambiguate JVM fields overloaded by type within the same class
         // OR shadowing a field with the same name in any superclass/interface (TeaVM C-backend resolves fields by name only)
@@ -152,6 +182,12 @@ public static class JarSanitizer
         int cpCount = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(8, 2));
         var utf8 = new string?[cpCount];
         var clsNameIdx = new int[cpCount];
+        var strValIdx = new int[cpCount];
+        var mrefTag = new byte[cpCount];
+        var mrefCls = new int[cpCount];
+        var mrefNat = new int[cpCount];
+        var natNameIdx = new int[cpCount];
+        var natDescIdx = new int[cpCount];
         int pos = 10;
 
         for (int i = 1; i < cpCount && pos < data.Length; i++)
@@ -170,14 +206,29 @@ public static class JarSanitizer
                     clsNameIdx[i] = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos, 2));
                     pos += 2;
                     break;
-                case 9: case 10: case 11: case 12: case 3: case 4: case 17: case 18:
+                case 8:
+                    strValIdx[i] = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos, 2));
+                    pos += 2;
+                    break;
+                case 9: case 10: case 11:
+                    mrefTag[i] = tag;
+                    mrefCls[i] = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos, 2));
+                    mrefNat[i] = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos + 2, 2));
+                    pos += 4;
+                    break;
+                case 12:
+                    natNameIdx[i] = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos, 2));
+                    natDescIdx[i] = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos + 2, 2));
+                    pos += 4;
+                    break;
+                case 3: case 4: case 17: case 18:
                     pos += 4;
                     break;
                 case 5: case 6:
                     pos += 8;
                     i++;
                     break;
-                case 8: case 16: case 19: case 20:
+                case 16: case 19: case 20:
                     pos += 2;
                     break;
                 case 15:
@@ -189,11 +240,35 @@ public static class JarSanitizer
         }
 
         if (pos + 8 > data.Length) return null;
+        ushort accessFlags = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos, 2));
         int thisIdx = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos + 2, 2));
         int superIdx = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos + 4, 2));
         string? thisName = (thisIdx > 0 && thisIdx < cpCount && clsNameIdx[thisIdx] < cpCount) ? utf8[clsNameIdx[thisIdx]] : null;
         if (string.IsNullOrEmpty(thisName)) return null;
         string? superName = (superIdx > 0 && superIdx < cpCount && clsNameIdx[superIdx] < cpCount) ? utf8[clsNameIdx[superIdx]] : null;
+
+        var stringLiterals = new List<string>();
+        bool callsForName = false;
+        for (int i = 1; i < cpCount; i++)
+        {
+            if (strValIdx[i] > 0 && strValIdx[i] < cpCount && utf8[strValIdx[i]] != null)
+            {
+                stringLiterals.Add(utf8[strValIdx[i]]!);
+            }
+            else if (mrefTag[i] == 10)
+            {
+                int ci = mrefCls[i];
+                int ni = mrefNat[i];
+                if (ci > 0 && ci < cpCount && ni > 0 && ni < cpCount)
+                {
+                    string? cName = clsNameIdx[ci] < cpCount ? utf8[clsNameIdx[ci]] : null;
+                    string? mName = natNameIdx[ni] < cpCount ? utf8[natNameIdx[ni]] : null;
+                    string? mDesc = natDescIdx[ni] < cpCount ? utf8[natDescIdx[ni]] : null;
+                    if (cName == "java/lang/Class" && mName == "forName" && mDesc == "(Ljava/lang/String;)Ljava/lang/Class;")
+                        callsForName = true;
+                }
+            }
+        }
 
         int p = pos + 6;
         int ifaceCount = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p, 2));
@@ -225,7 +300,34 @@ public static class JarSanitizer
                 p += 6 + alen;
             }
         }
-        return new ClassMeta(thisName, superName, ifaces, fields);
+
+        bool hasPublicDefaultCtor = false;
+        if (p + 2 <= data.Length)
+        {
+            int methodCount = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p, 2));
+            p += 2;
+            for (int i = 0; i < methodCount && p + 8 <= data.Length; i++)
+            {
+                ushort mFlags = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p, 2));
+                int mnIdx = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p + 2, 2));
+                int mdIdx = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p + 4, 2));
+                int ac = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p + 6, 2));
+                p += 8;
+                if ((mFlags & 0x0001) != 0 && mnIdx < cpCount && mdIdx < cpCount &&
+                    utf8[mnIdx] == "<init>" && utf8[mdIdx] == "()V")
+                {
+                    hasPublicDefaultCtor = true;
+                }
+                for (int a = 0; a < ac && p + 6 <= data.Length; a++)
+                {
+                    int alen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(p + 2, 4));
+                    p += 6 + alen;
+                }
+            }
+        }
+
+        bool isPublicConcreteWithDefaultCtor = (accessFlags & 0x0001) != 0 && (accessFlags & 0x0600) == 0 && hasPublicDefaultCtor;
+        return new ClassMeta(thisName, superName, ifaces, fields, isPublicConcreteWithDefaultCtor, callsForName, stringLiterals);
     }
 
     private static byte[] SanitizeClass(
@@ -311,6 +413,7 @@ public static class JarSanitizer
         var oldClassMrefs = new HashSet<int>();
         var oldLoaderMrefs = new HashSet<int>();
         var oldForNameMrefs = new HashSet<int>();
+        var oldNewInstanceMrefs = new HashSet<int>();
         var fieldRefPatches = new List<(int NatPos, string NewName, ushort OldDescIdx)>();
 
         for (int i = 1; i < cpCount; i++)
@@ -331,6 +434,10 @@ public static class JarSanitizer
                 else if (cName == "java/lang/Class" && mName == "forName" && mDesc == "(Ljava/lang/String;)Ljava/lang/Class;")
                 {
                     oldForNameMrefs.Add(i);
+                }
+                else if (cName == "java/lang/Class" && mName == "newInstance" && mDesc == "()Ljava/lang/Object;")
+                {
+                    oldNewInstanceMrefs.Add(i);
                 }
             }
             else if (tags[i] == 9 && fieldRenames.Count > 0)
@@ -442,7 +549,8 @@ public static class JarSanitizer
         ushort newClassMref = 0;
         ushort newLoaderMref = 0;
         ushort newForNameMref = 0;
-        if (oldClassMrefs.Count > 0 || oldLoaderMrefs.Count > 0 || oldForNameMrefs.Count > 0)
+        ushort newNewInstanceMref = 0;
+        if (oldClassMrefs.Count > 0 || oldLoaderMrefs.Count > 0 || oldForNameMrefs.Count > 0 || oldNewInstanceMrefs.Count > 0)
         {
             ushort pakClassIdx = AddU2Tag(7, AddUtf8("jar2pocketgo/PakResources"));
             ushort pakNameIdx = AddUtf8("getResourceAsStream");
@@ -463,10 +571,16 @@ public static class JarSanitizer
                 ushort fnDesc = AddUtf8("(Ljava/lang/String;)Ljava/lang/Class;");
                 newForNameMref = AddU4Tag(10, pakClassIdx, AddNat(fnName, fnDesc));
             }
+            if (oldNewInstanceMrefs.Count > 0)
+            {
+                ushort niName = AddUtf8("newInstance");
+                ushort niDesc = AddUtf8("(Ljava/lang/Class;)Ljava/lang/Object;");
+                newNewInstanceMref = AddU4Tag(10, pakClassIdx, AddNat(niName, niDesc));
+            }
         }
 
         int mp = methodsStart;
-        bool patchedBranch = RewriteMethods(mutable, ref mp, utf8, oldClassMrefs, newClassMref, oldLoaderMrefs, newLoaderMref, oldForNameMrefs, newForNameMref, ref rewrittenCount);
+        bool patchedBranch = RewriteMethods(mutable, ref mp, utf8, oldClassMrefs, newClassMref, oldLoaderMrefs, newLoaderMref, oldForNameMrefs, newForNameMref, oldNewInstanceMrefs, newNewInstanceMref, ref rewrittenCount);
 
         if (extraCp.Length == 0 && utf8Rewrites.Count == 0 && !patchedBranch &&
             fieldRefPatches.Count == 0 && fieldDeclPatches.Count == 0)
@@ -533,6 +647,7 @@ public static class JarSanitizer
                                        HashSet<int> oldCls, ushort newCls,
                                        HashSet<int> oldLdr, ushort newLdr,
                                        HashSet<int> oldForName, ushort newForName,
+                                       HashSet<int> oldNewInst, ushort newNewInst,
                                        ref int rewrittenCount)
     {
         bool patchedAny = false;
@@ -571,6 +686,13 @@ public static class JarSanitizer
                             {
                                 data[codeStart + pc] = 0xB8; // invokestatic
                                 BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(codeStart + pc + 1, 2), newLdr);
+                                rewrittenCount++;
+                                patchedAny = true;
+                            }
+                            else if (oldNewInst.Contains(targetIdx) && newNewInst != 0)
+                            {
+                                data[codeStart + pc] = 0xB8; // invokestatic
+                                BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(codeStart + pc + 1, 2), newNewInst);
                                 rewrittenCount++;
                                 patchedAny = true;
                             }
