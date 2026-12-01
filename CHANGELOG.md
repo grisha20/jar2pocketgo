@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.2.1 — 2026-12-01
+
+### Subpixel M3G Rasterizer, `WRAP_CLAMP`, `SELECT`-Chords & MeCraft Example
+- Upgraded `midp_m3g.cpp` rasterizer to **Q28.4 subpixel screen coordinates** (`sx_q4, sy_q4`), 64-bit `EdgeDDA::x/dx` (`Q47.16`), and a **watertight top-left pixel-center fill rule** (`ceil_pixel_center_q4`/`q16`, removing `inclusive_right`), eliminating voxel block seams and atlas tile-edge color bleed.
+- Wired `Texture2D.WRAP_CLAMP` flags (`0x100`/`0x200` in `Graphics3D.java`, applied after lighting evaluation so `MODULATE` never clears wrap bits) and added `fast_path == 8` (PoT clamped opaque ZRW) and `fast_path == 9` (PoT clamped alpha ZRW with flat/Gouraud `MODULATE` support) in `midp_m3g.cpp`, fixing skybox wrap artifacts while preserving ARM9 frame times.
+- Added `SELECT`-chord bindings (`sel_up`, `sel_down`, `sel_left`, `sel_right`, `sel_a`, `sel_b`, `sel_x`, `sel_y`) in `midp_input.h`/`.c` and `"keys"` quirk overrides in `ToolchainProfile.cs`/`BuildPipeline.cs`/`toolchains/quirks.json`, giving MeCraft full PocketGo v1 FPS controls (D-Pad walk/strafe, `X/B/Y/A` look, `L1/R1` mine/use, `START` jump, `SELECT+A` Main Menu confirm, `SELECT+B/X/Y/Left/Right/Up` actions).
+- Added verified PocketGo v1 configuration example in [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/) and refreshed [`docs/media/mecraft.png`](docs/media/mecraft.png) (`25–29 FPS` on live PocketGo v1 at `696 MHz`).
 
 ### TeaVM ARM32 Alignment, `TypeInferer` & Compiler Hygiene
 - Fixed TeaVM 0.14.1 `TypeInferer` array element propagation (`toolchains/teavm/patches/TypeInferer.java`, bundled in `toolchains/teavm/teavm-spi-fix.jar`): after `CoroutineTransformation` restores locals via `Fiber.popObject()`, primitive `ArrayElementType` loads are respected directly instead of propagating degree `-1` into `VariableType.OBJECT_ARRAY`, allowing `-Wno-int-conversion` to be removed for both `host` and `miyoo`.

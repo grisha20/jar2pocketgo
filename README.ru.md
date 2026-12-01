@@ -30,7 +30,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 ### Возможности рантайма
 - **Без JVM:** прямой нативный код ARMv5TE (`-marm`, `-O2`).
-- **Софтверный 3D-растеризатор (`libmidp_3d.a`):** фиксированная точка Q16.16, Z-буфер, аппроксимация `1/w` через `CLZ`, вершинный кэш, DDA-рёбра, Q20-таблицы и быстрые циклы для PoT-текстур.
+- **Софтверный 3D-растеризатор (`libmidp_3d.a`):** субпиксельные координаты `Q28.4`, трансформации в `Q16.16`, Z-буфер, аппроксимация `1/w` через `CLZ`, вершинный кэш, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
 - **3D и вендорные API:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный загрузчик `.m3g` (`Loader` с zlib), `Camera`, `Fog`, ключевая анимация.
   - **Mascot Capsule v3:** парсер `.mbac` (v2–v5), `.mtra` (v2–v5) `ActionTable` со скелетным скиннингом костей, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`, `BLEND_ADD`, `BLEND_SUB`, backface culling).
@@ -45,7 +45,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | :--- | :--- | :--- | :--- | :--- |
 | **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, фан HD-мод) | 320×240 | **31–33 FPS в среднем на PocketGo v1** | Фанатский HD-мод (`ae-mods.ru`, **не** оригинальная версия; текстуры `512×512 RGBA`) с перспективной коррекцией 16/32px. Реальная консоль (`720 МГц`, `~6.7 МБ VmRSS`): `31–33 FPS` в среднем, `18–19 FPS` в тяжёлых сценах с домами и группой NPC у костра (`18–20 FPS` на `408 МГц`) |
 | **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS на PocketGo v1** | Замер на реальной консоли (`clock=702` в ярлыке `gmenu2x`); до оптимизаций было `28–33 FPS` |
-| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–29 FPS на PocketGo v1** | Замер на реальной консоли (`696 МГц`, `~18.5 МБ` системной RAM, `IMG ~4.5 МБ`, `JVM 3.1–4.5 МБ`); сохранение/загрузка миров через `RecordStore.listRecordStores()`, M3G `Background` image/crop и `Image2D.set`, фиксы TeaVM `TypeInferer` и 8-байтного выравнивания кучи ARM32 |
+| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–29 FPS на PocketGo v1** | Замер на реальной консоли (`696 МГц`, `~18.5 МБ` системной RAM, `IMG ~4.5 МБ`, `JVM 3.1–4.5 МБ`); субпиксельный растеризатор `Q28.4`, `WRAP_CLAMP`, FPS-раскладка на `SELECT`-комбинациях ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), сохранение/загрузка миров через `RecordStore.listRecordStores()`, M3G `Background` image/crop и `Image2D.set`, фиксы TeaVM `TypeInferer` и 8-байтного выравнивания кучи ARM32 |
 | **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` сцен) | 320×240 | Проверено на host (`103–111 FPS`), ELF собран | Полный бинарный `.m3g` `Loader` + автосинтез заглушек вырезанных онлайн-классов |
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` сцены) | 320×240 | Проверено на host (`~111 FPS`), ELF собран | Собирается с первой попытки без правок |
 | **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Проверено на host (`~32 FPS` лимит игры), ELF собран | Полная иерархия костей `.mbac` и таймеры `MidpTimer` |
@@ -113,8 +113,9 @@ dotnet run --project src/Cli -- test-suite --target miyoo
 | Комбинация / кнопка | Действие |
 | :--- | :--- |
 | **D-Pad / A / B / X / Y / L1 / R1 / START** | Раскладка J2ME из `game.cfg` (в режиме `ROT90` крестовина поворачивается автоматически) |
-| **`SELECT + L1`** | Оверлей-меню (виртуальная клавиатура `0`–`9`, `*`, `#`, режим масштаба, Debug HUD, выход) |
-| **`SELECT + R1`** | Переключение масштабирования: `FIT` → `CTR` → `ROT90` → `FULL` |
+| **`SELECT + <кнопка>` (`sel_*` в `game.cfg`)** | Второе игровое действие по аккорду (например, [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)) |
+| **Короткий `SELECT`** | Оверлей-меню (виртуальная клавиатура `0`–`9`, `*`, `#`, режим масштаба, Debug HUD, выход) |
+| **`SELECT + L1` / `SELECT + R1`** | Переключение масштабирования: `FIT` → `CTR` → `ROT90` → `FULL` |
 | **`SELECT + START`** | Быстрый выход в GMenu2X |
 
 ---
@@ -125,6 +126,7 @@ dotnet run --project src/Cli -- test-suite --target miyoo
 - [`src/MidpShims/`](src/MidpShims/) — Java-прослойка (`cldc/`, `midp/`, `vendor/`, `m3g/`, `mascotcapsule/`)
 - [`src/Runtime/`](src/Runtime/) — нативный рантайм на C99/C++17 (`core/`, `gfx/`, `input/`, `storage/`, `audio/`, `platform/`, `m3g/`)
 - [`toolchains/`](toolchains/) — `profiles.json`, `quirks.json`, комплект TeaVM `0.14.1`
+- [`examples/`](examples/) — готовые примеры конфигураций игр (например, [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/))
 - [`tests/synthetic-midlets/`](tests/synthetic-midlets/) — 7 эталонных тест-MIDlet'ов (`01`–`07`)
 - [`docs/`](docs/) — [`PAK0_FORMAT.ru.md`](docs/PAK0_FORMAT.ru.md), [`RUNTIME_API.ru.md`](docs/RUNTIME_API.ru.md), скриншоты
 

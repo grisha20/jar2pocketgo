@@ -30,7 +30,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 ### Runtime Highlights
 - **No JVM overhead:** compiles directly to native ARMv5TE machine code (`-marm`, `-O2`).
-- **Fixed-point software 3D (`libmidp_3d.a`):** Q16.16 rasterizer with Z-buffer, `CLZ`-based perspective approximation, vertex cache, DDA edge stepping, and PoT texture fast paths.
+- **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer with `Q16.16` transforms, Z-buffer, `CLZ`-based perspective approximation, vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
 - **3D & Vendor APIs:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (with zlib decompression), `Camera`, `Fog`, keyframe animation.
   - **Mascot Capsule v3:** `.mbac` (v2–v5) parser, `.mtra` (v2–v5) `ActionTable` skeletal bone skinning, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`, `BLEND_ADD`, `BLEND_SUB`, backface culling).
@@ -45,7 +45,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | :--- | :--- | :--- | :--- | :--- |
 | **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, fan HD mod) | 320×240 | **31–33 FPS avg on PocketGo v1** | Fan HD mod (`ae-mods.ru`, **not** the original low-res release; `512×512 RGBA` textures) with 16/32px perspective correction. Real hardware (`720 MHz`, `~6.7 MB VmRSS`): `31–33 FPS` avg, `18–19 FPS` in heavy campfire scenes with houses & NPCs (`18–20 FPS` at `408 MHz`) |
 | **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS on PocketGo v1** | Measured on real hardware (`clock=702` in `gmenu2x` shortcut); `28–33 FPS` before Q20 LUT & vertex cache optimizations |
-| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–29 FPS on PocketGo v1** | Measured on real hardware (`696 MHz`, `~18.5 MB` system RAM, `IMG ~4.5 MB`, `JVM 3.1–4.5 MB`); `RecordStore.listRecordStores()` world save/load, M3G `Background` image/crop & `Image2D.set`, TeaVM `TypeInferer` & ARM32 8-byte heap alignment fixes |
+| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–29 FPS on PocketGo v1** | Measured on real hardware (`696 MHz`, `~18.5 MB` system RAM, `IMG ~4.5 MB`, `JVM 3.1–4.5 MB`); `Q28.4` subpixel rasterizer, `WRAP_CLAMP`, `SELECT`-chord FPS controls ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), `RecordStore.listRecordStores()` world save/load, M3G `Background` image/crop & `Image2D.set`, TeaVM `TypeInferer` & ARM32 8-byte heap alignment fixes |
 | **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` scenes) | 320×240 | Verified on host (`103–111 FPS`), ELF built | Binary `.m3g` `Loader` + synthesized stubs for stripped online classes |
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` scenes) | 320×240 | Verified on host (`~111 FPS`), ELF built | Builds cleanly out of the box |
 | **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Verified on host (`~32 FPS` game cap), ELF built | Full `.mbac` skeletal hierarchy & `MidpTimer` support |
@@ -113,8 +113,9 @@ Copy the generated `games/<slug>/` and `gmenu2x/sections/games/<slug>` folders o
 | Combo / Button | Action |
 | :--- | :--- |
 | **D-Pad / A / B / X / Y / L1 / R1 / START** | Mapped to J2ME keys via `game.cfg` (auto-rotated in `ROT90` mode) |
-| **`SELECT + L1`** | Open PocketGo J2ME Overlay Menu (virtual `0`–`9`, `*`, `#` Numpad, Scale mode, Debug HUD toggle, Exit) |
-| **`SELECT + R1`** | Cycle screen scaling mode: `FIT` → `CTR` → `ROT90` → `FULL` |
+| **`SELECT + <button>` (`sel_*` in `game.cfg`)** | Custom chord action (for example, [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)) |
+| **Short tap `SELECT`** | Open PocketGo J2ME Overlay Menu (virtual `0`–`9`, `*`, `#` Numpad, Scale mode, Debug HUD toggle, Exit) |
+| **`SELECT + L1` / `SELECT + R1`** | Cycle screen scaling mode: `FIT` → `CTR` → `ROT90` → `FULL` |
 | **`SELECT + START`** | Quick exit to GMenu2X |
 
 ---
@@ -125,6 +126,7 @@ Copy the generated `games/<slug>/` and `gmenu2x/sections/games/<slug>` folders o
 - [`src/MidpShims/`](src/MidpShims/) — Java API shims (`cldc/`, `midp/`, `vendor/`, `m3g/`, `mascotcapsule/`)
 - [`src/Runtime/`](src/Runtime/) — C99/C++17 native runtime (`core/`, `gfx/`, `input/`, `storage/`, `audio/`, `platform/`, `m3g/`)
 - [`toolchains/`](toolchains/) — `profiles.json`, `quirks.json`, bundled TeaVM `0.14.1` JARs
+- [`examples/`](examples/) — Game configuration examples (e.g. [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/))
 - [`tests/synthetic-midlets/`](tests/synthetic-midlets/) — 7 synthetic MIDlets (`01`–`07`) for automated verification
 - [`docs/`](docs/) — [`PAK0_FORMAT.md`](docs/PAK0_FORMAT.md), [`RUNTIME_API.md`](docs/RUNTIME_API.md), screenshots
 
