@@ -102,6 +102,10 @@ public final class NativeBridge {
     public static native void cImgGetRgb(int handle, Address dstArgb, int offset, int scanlength,
                                          int x, int y, int w, int h);
 
+    @Import(name = "midp_c_img_set_m3g_bytes") @Unmanaged
+    public static native int cImgSetM3gBytes(int handle, int x, int y, int w, int h,
+                                             int m3gFormat, Address bytes, int len);
+
     @Import(name = "midp_c_zlib_inflate") @Unmanaged
     public static native int cZlibInflate(Address src, int srcLen, Address dst, int dstCap);
 
@@ -229,6 +233,9 @@ public final class NativeBridge {
 
     @Import(name = "midp_c_rms_list_ids") @Unmanaged
     public static native int cRmsListIds(int handle, Address outIds, int maxIds);
+
+    @Import(name = "midp_c_rms_list_stores") @Unmanaged
+    public static native int cRmsListStores(Address outUtf8, int cap, Address outBytes);
 
     /* Audio */
     @Import(name = "midp_c_audio_play_tone") @Unmanaged

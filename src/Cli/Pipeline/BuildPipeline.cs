@@ -305,7 +305,7 @@ public static class BuildPipeline
             var args = new List<string>
             {
                 "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fno-lto",
-                "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
+                "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers",
                 "-include", impH, "-include", cfgHeader
             };
             if (requires3D && File.Exists(imp3dH))
@@ -331,7 +331,7 @@ public static class BuildPipeline
                 "cc", "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
                 "-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
-                "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-int-conversion",
+                "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers",
                 "-I", $"{sr}/usr/include",
                 "-include", impH, "-include", cfgHeader
             };
@@ -557,6 +557,100 @@ public static class BuildPipeline
         FixTeaVmSleepPtrBug(cOutDir);
         FixTeaVmMonitorGcBug(cOutDir);
         FixTeaVmVolatileSpillPtrBug(cOutDir);
+        FixTeaVmArm32AlignmentBug(cOutDir);
+    }
+
+    // TeaVM 0.14.1 C backend 32-bit ARM alignment fix:
+    // 1. TEAVM_ARRAY_DATA previously aligned (array + sizeof(TeaVM_Array)) rather than offsetting from array
+    //    by TEAVM_ALIGN(sizeof(TeaVM_Array), sizeof(type)), shifting long[]/double[] elements by 4 bytes
+    //    whenever GC compacted an array across (addr % 8 == 4) vs (addr % 8 == 0).
+    // 2. Heap object/array allocation sizes were aligned to sizeof(void*) (4 on ARM32 instead of 8),
+    //    producing addr % 8 == 4 allocations that violate ARM EABI 8-byte alignment for int64_t/double.
+    private static void FixTeaVmArm32AlignmentBug(string cOutDir)
+    {
+        string coreH = Path.Combine(cOutDir, "core.h");
+        if (File.Exists(coreH))
+        {
+            string txt = File.ReadAllText(coreH);
+            string updated = txt.Replace(
+                "#define TEAVM_ARRAY_DATA(array, type) ((type*) TEAVM_ALIGN((((TeaVM_Array*) (array)) + 1), sizeof(type)))",
+                "#define TEAVM_ARRAY_DATA(array, type) ((type*) ((char*) (array) + (uintptr_t) TEAVM_ALIGN((void*) (uintptr_t) sizeof(TeaVM_Array), sizeof(type))))",
+                StringComparison.Ordinal);
+            if (updated != txt)
+            {
+                File.WriteAllText(coreH, updated);
+            }
+        }
+
+        string reflectionC = Path.Combine(cOutDir, "reflection.c");
+        if (File.Exists(reflectionC))
+        {
+            string txt = File.ReadAllText(reflectionC);
+            string updated = txt.Replace(
+                "TEAVM_ALIGN(((TeaVM_Array*) array) + 1, size)",
+                "((char*) (array) + (uintptr_t) TEAVM_ALIGN((void*) (uintptr_t) sizeof(TeaVM_Array), size))",
+                StringComparison.Ordinal);
+            if (updated != txt)
+            {
+                File.WriteAllText(reflectionC, updated);
+            }
+        }
+
+        string heapTraceC = Path.Combine(cOutDir, "heaptrace.c");
+        if (File.Exists(heapTraceC))
+        {
+            string txt = File.ReadAllText(heapTraceC);
+            string updated = txt.Replace(
+                "size = TEAVM_ALIGN(size, sizeof(void*));",
+                "size = TEAVM_ALIGN(size, 8);",
+                StringComparison.Ordinal);
+            if (updated != txt)
+            {
+                File.WriteAllText(heapTraceC, updated);
+            }
+        }
+
+        var arrayTotalSizeRx = new Regex(
+            @"(TEAVM_ALIGN\([^;\n]*\(void\*\)\s*\(intptr_t\)\s*sizeof\(TeaVM_Array\)[^;\n]*,\s*)sizeof\(void\*\)");
+
+        string allocatorC = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime", "Allocator.c");
+        if (File.Exists(allocatorC))
+        {
+            string txt = File.ReadAllText(allocatorC);
+            string updated = arrayTotalSizeRx.Replace(txt, "${1}8");
+            if (updated != txt)
+            {
+                File.WriteAllText(allocatorC, updated);
+            }
+        }
+
+        string gcC = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime", "GC.c");
+        if (File.Exists(gcC))
+        {
+            string txt = File.ReadAllText(gcC);
+            string updated = arrayTotalSizeRx.Replace(txt, "${1}8");
+            if (updated != txt)
+            {
+                File.WriteAllText(gcC, updated);
+            }
+        }
+
+        string classesDir = Path.Combine(cOutDir, "classes");
+        if (Directory.Exists(classesDir))
+        {
+            var clsSizeRx = new Regex(
+                @"(\.size\s*=\s*\(int32_t\)\s*\(intptr_t\)\s*TEAVM_ALIGN\(sizeof\([^)]+\),\s*)sizeof\(void\*\)");
+            foreach (var file in Directory.GetFiles(classesDir, "*.c", SearchOption.AllDirectories))
+            {
+                string txt = File.ReadAllText(file);
+                if (!txt.Contains("sizeof(void*)", StringComparison.Ordinal)) continue;
+                string updated = clsSizeRx.Replace(txt, "${1}8");
+                if (updated != txt)
+                {
+                    File.WriteAllText(file, updated);
+                }
+            }
+        }
     }
 
     // TeaVM 0.14.1 C backend bug fix: exception spill variables for reference/pointer locals are emitted as

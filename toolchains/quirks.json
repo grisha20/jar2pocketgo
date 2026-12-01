@@ -79,6 +79,15 @@
       "heapMb": 6
     },
     {
+      "name": "MeCraft",
+      "matchMidletClass": "mecraft.MeCraft",
+      "matchNameContains": "MeCraft",
+      "screen": "320x240",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 6
+    },
+    {
       "name": "Siemens Softkeys",
       "matchApi": "Siemens",
       "softkeys": "siemens"

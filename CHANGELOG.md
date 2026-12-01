@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### TeaVM ARM32 Alignment, `TypeInferer` & Compiler Hygiene
+- Fixed TeaVM 0.14.1 `TypeInferer` array element propagation (`toolchains/teavm/patches/TypeInferer.java`, bundled in `toolchains/teavm/teavm-spi-fix.jar`): after `CoroutineTransformation` restores locals via `Fiber.popObject()`, primitive `ArrayElementType` loads are respected directly instead of propagating degree `-1` into `VariableType.OBJECT_ARRAY`, allowing `-Wno-int-conversion` to be removed for both `host` and `miyoo`.
+- Added permanent TeaVM 32-bit ARM alignment post-processing (`FixTeaVmArm32AlignmentBug` in `src/Cli/Pipeline/BuildPipeline.cs`): rewrote `TEAVM_ARRAY_DATA` (`core.h`, `reflection.c`) to use fixed byte offsets from the array header instead of aligning `(array + sizeof(TeaVM_Array))`, and aligned heap object/array allocation sizes to `8` bytes (`Allocator.c`, `GC.c`, `heaptrace.c`, class `.size`). This eliminates 4-byte element shifts in `long[]`/`double[]` across compacting GC on 32-bit ARM (fixing gameplay freeze / intermittent `SIGSEGV`) while keeping `GC.markArray` / `GC.updatePointersInArray` reference strides intact.
+
+### M3G 1.1, Storage (`RecordStore`) & GCF Additions
+- Added M3G `Background.setImage()`, `setImageMode()`, and `setCrop()` support wired to `Native3DBridge.drawBackground` / `midp_3d_draw_background`, `Image2D.set(x, y, width, height, byte[])` backed by `midp_c_img_set_m3g_bytes`, and a zero-intensity directional `Light` guard in `Graphics3D.addLight()`.
+- Implemented `RecordStore.listRecordStores()` backed by `midp_c_rms_list_stores` (`midp_rms.c`) and persistent store enumeration in `rms/`.
+- Added JSR-75 `javax.microedition.io.file.*` stubs and GCF socket/datagram interfaces (`SocketConnection`, `ServerSocketConnection`, `StreamConnectionNotifier`, `Datagram`, `DatagramConnection`).
+
+### MeCraft Verification on Real PocketGo v1
+- Added **MeCraft** profile in `toolchains/quirks.json` (`320×240`, `heapMb: 6`) and verified `MeCraft` (v2.2) end-to-end on both Windows `--target host` (world save/load persistence via `RecordStore.listRecordStores()`) and live **BittBoy PocketGo v1** hardware (`696 MHz`, **25–29 FPS**, `~18.5 MB` system RAM, `IMG ~4.5 MB`, `JVM 3.1–4.5 MB`, `docs/media/mecraft.png`).
+
 ## v0.2.0 — 2026-11-30
 
 ### TeaVM C Backend, M3G `SkinnedMesh` & Headless Tooling

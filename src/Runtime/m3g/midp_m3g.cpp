@@ -567,7 +567,7 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                     }
                 }
                 uint16_t tc = rp.tex_px[ti];
-                if (rp.blend_mode == MIDP_3D_BLEND_MODULATE) {
+                if (rp.need_rgb) {
                     uint32_t cr = static_cast<uint32_t>(cur_r < 0 ? 0 : (cur_r > 65280 ? 255 : (cur_r >> 8)));
                     uint32_t cg = static_cast<uint32_t>(cur_g < 0 ? 0 : (cur_g > 65280 ? 255 : (cur_g >> 8)));
                     uint32_t cb = static_cast<uint32_t>(cur_b < 0 ? 0 : (cur_b > 65280 ? 255 : (cur_b >> 8)));
@@ -1066,6 +1066,80 @@ void midp_3d_bind_target(int32_t img_handle, int32_t clear_color_flag,
     }
 }
 
+void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
+                             int32_t mode_x, int32_t mode_y,
+                             int32_t crop_x, int32_t crop_y, int32_t crop_w, int32_t crop_h) {
+    MidpImage *dst = midp_image_slot_mut(g_ctx.target_handle);
+    if (!dst || !dst->rgb565) return;
+
+    int32_t vx0 = g_ctx.vp_x < 0 ? 0 : g_ctx.vp_x;
+    int32_t vy0 = g_ctx.vp_y < 0 ? 0 : g_ctx.vp_y;
+    int32_t vx1 = (g_ctx.vp_x + g_ctx.vp_w > dst->width) ? dst->width : (g_ctx.vp_x + g_ctx.vp_w);
+    int32_t vy1 = (g_ctx.vp_y + g_ctx.vp_h > dst->height) ? dst->height : (g_ctx.vp_y + g_ctx.vp_h);
+    if (vx0 >= vx1 || vy0 >= vy1) return;
+
+    uint16_t bg_c565 = midp_argb_to_565(bg_argb);
+    const MidpImage *src = (img_handle > 0) ? midp_image_get(img_handle) : nullptr;
+    if (!src || !src->rgb565 || src->width <= 0 || src->height <= 0 || crop_w <= 0 || crop_h <= 0) {
+        for (int32_t dy = vy0; dy < vy1; dy++) {
+            uint16_t *row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width);
+            for (int32_t dx = vx0; dx < vx1; dx++) row[dx] = bg_c565;
+        }
+        return;
+    }
+
+    int32_t vp_w = g_ctx.vp_w > 0 ? g_ctx.vp_w : 1;
+    int32_t vp_h = g_ctx.vp_h > 0 ? g_ctx.vp_h : 1;
+
+    /* Fast path: 1:1 unclipped opaque background copy (e.g. MeCraft sky gradient) */
+    if (!src->alpha && crop_x == 0 && crop_y == 0 &&
+        crop_w == vp_w && crop_h == vp_h &&
+        vx0 >= g_ctx.vp_x && vy0 >= g_ctx.vp_y &&
+        (vx1 - g_ctx.vp_x) <= src->width && (vy1 - g_ctx.vp_y) <= src->height) {
+        int32_t span = vx1 - vx0;
+        int32_t sx0 = vx0 - g_ctx.vp_x;
+        for (int32_t dy = vy0; dy < vy1; dy++) {
+            int32_t sy = dy - g_ctx.vp_y;
+            uint16_t *dst_row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width) + vx0;
+            const uint16_t *src_row = src->rgb565 + static_cast<size_t>(sy) * static_cast<size_t>(src->width) + sx0;
+            memcpy(dst_row, src_row, static_cast<size_t>(span) * sizeof(uint16_t));
+        }
+        return;
+    }
+
+    const int32_t REPEAT_MODE = 33;
+    for (int32_t dy = vy0; dy < vy1; dy++) {
+        int32_t sy = crop_y + static_cast<int32_t>((static_cast<int64_t>(dy - g_ctx.vp_y) * crop_h) / vp_h);
+        if (mode_y == REPEAT_MODE) {
+            sy %= src->height;
+            if (sy < 0) sy += src->height;
+        }
+        uint16_t *dst_row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width);
+        if (sy < 0 || sy >= src->height) {
+            for (int32_t dx = vx0; dx < vx1; dx++) dst_row[dx] = bg_c565;
+            continue;
+        }
+        const uint16_t *src_row = src->rgb565 + static_cast<size_t>(sy) * static_cast<size_t>(src->width);
+        const uint8_t *src_a = src->alpha ? (src->alpha + static_cast<size_t>(sy) * static_cast<size_t>(src->width)) : nullptr;
+        for (int32_t dx = vx0; dx < vx1; dx++) {
+            int32_t sx = crop_x + static_cast<int32_t>((static_cast<int64_t>(dx - g_ctx.vp_x) * crop_w) / vp_w);
+            if (mode_x == REPEAT_MODE) {
+                sx %= src->width;
+                if (sx < 0) sx += src->width;
+            }
+            if (sx < 0 || sx >= src->width) {
+                dst_row[dx] = bg_c565;
+            } else if (!src_a || src_a[sx] >= 252u) {
+                dst_row[dx] = src_row[sx];
+            } else if (src_a[sx] == 0u) {
+                dst_row[dx] = bg_c565;
+            } else {
+                dst_row[dx] = blend_rgb565_a8(src_row[sx], bg_c565, src_a[sx]);
+            }
+        }
+    }
+}
+
 void midp_3d_set_viewport(int32_t x, int32_t y, int32_t w, int32_t h) {
     g_ctx.vp_x = x;
     g_ctx.vp_y = y;
@@ -1144,14 +1218,17 @@ void midp_3d_draw_triangles(
     if (rp.tex_pot) {
         while ((1 << rp.w_shift) < rp.tex_w) rp.w_shift++;
     }
+    bool has_nonwhite_light = (g_ctx.lighting_enabled && norms_q14 != nullptr &&
+                               (g_ctx.ambient_rgb != 0x00FFFFFFu || g_ctx.dir_rgb != 0u));
     /* If MODULATE is requested on a textured mesh whose vertex/light color is guaranteed pure white,
        downgrade to REPLACE so it hits the zero-branch PoT texture fast paths. */
-    if (blend_mode == MIDP_3D_BLEND_MODULATE && rp.has_tex && colors_argb == nullptr &&
-        (!g_ctx.lighting_enabled || norms_q14 == nullptr || g_ctx.ambient_rgb == 0x00FFFFFFu)) {
+    if (blend_mode == MIDP_3D_BLEND_MODULATE && rp.has_tex && colors_argb == nullptr && !has_nonwhite_light) {
         blend_mode = MIDP_3D_BLEND_REPLACE;
     }
     rp.blend_mode = blend_mode;
-    rp.need_rgb = !rp.has_tex || (blend_mode == MIDP_3D_BLEND_MODULATE);
+    rp.need_rgb = !rp.has_tex ||
+                  (blend_mode == MIDP_3D_BLEND_MODULATE) ||
+                  (blend_mode == MIDP_3D_BLEND_ALPHA && (colors_argb != nullptr || has_nonwhite_light));
     rp.z_test = (z_test != 0);
     rp.z_write = (z_write != 0);
     rp.inclusive_right = (blend_mode == MIDP_3D_BLEND_REPLACE || blend_mode == MIDP_3D_BLEND_MODULATE);

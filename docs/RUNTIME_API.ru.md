@@ -9,12 +9,12 @@
 | Модуль | Заголовок | Ответственность |
 | :--- | :--- | :--- |
 | **Core** | [`../src/Runtime/core/midp_core.h`](../src/Runtime/core/midp_core.h) | Инициализация/остановка (`midp_runtime_init`, `midp_runtime_tick`), `game.cfg`, fixed-point `Q16.16`, `MIDP_LOG_ONCE`, метрики `--debug-hud`, мост [`midp_teavm_bridge.c`](../src/Runtime/core/midp_teavm_bridge.c) |
-| **Graphics** | [`../src/Runtime/gfx/midp_gfx.h`](../src/Runtime/gfx/midp_gfx.h) | Виртуальный экран RGB565, нативный пул `MidpImage`, декодер `stb_image`, `drawRegion` (8 трансформаций), Nokia UI `DirectGraphics`, кириллический шрифт 6×8/8×12/8×16, 4 режима скейлинга, `midp_gfx_dump_bmp` |
+| **Graphics** | [`../src/Runtime/gfx/midp_gfx.h`](../src/Runtime/gfx/midp_gfx.h) | Виртуальный экран RGB565, нативный пул `MidpImage`, декодер `stb_image`, `midp_c_img_set_m3g_bytes` (`Image2D.set`), `drawRegion` (8 трансформаций), Nokia UI `DirectGraphics`, кириллический шрифт 6×8/8×12/8×16, 4 режима скейлинга, `midp_gfx_dump_bmp` |
 | **Input** | [`../src/Runtime/input/midp_input.h`](../src/Runtime/input/midp_input.h) | Маппинг кнопок PocketGo/Host, `GameCanvas` маски, софт-клавиши (`nokia`/`siemens`/`motorola`), загрузка `key_*` из `game.cfg`, экранный нумпад (`Select`) |
-| **Storage** | [`../src/Runtime/storage/midp_storage.h`](../src/Runtime/storage/midp_storage.h) | Бинарный поиск и чтение ресурсов из `data.pak` (`PAK0`) с fallback на `res/`, атомарное хранилище `RecordStore` (`RMS0`) в `rms/` |
+| **Storage** | [`../src/Runtime/storage/midp_storage.h`](../src/Runtime/storage/midp_storage.h) | Бинарный поиск и чтение ресурсов из `data.pak` (`PAK0`) с fallback на `res/`, атомарное хранилище `RecordStore` (`RMS0`) и перечисление `midp_c_rms_list_stores` в `rms/` |
 | **Audio** | [`../src/Runtime/audio/midp_audio.h`](../src/Runtime/audio/midp_audio.h) | Микшер `22050 Hz` Mono S16, `playTone`, PCM WAV, 8-голосый integer MIDI-синтезатор (`Q0.32` таблица фаз), безопасные заглушки для AMR и неподдерживаемых форматов |
 | **Platform** | [`../src/Runtime/platform/midp_platform.h`](../src/Runtime/platform/midp_platform.h) | HAL поверх [`platform_miyoo.c`](../src/Runtime/platform/platform_miyoo.c) (`SDL 1.2.15`) и [`platform_host.c`](../src/Runtime/platform/platform_host.c) (`Win32 GDI/DIB` + `WaveOut` + headless) |
-| **3D (M3G / Mascot)** | [`../src/Runtime/m3g/midp_m3g_imports.h`](../src/Runtime/m3g/midp_m3g_imports.h) | Опциональная библиотека `libmidp_3d.a` ([`midp_m3g.cpp`](../src/Runtime/m3g/midp_m3g.cpp), `-O3 -fomit-frame-pointer`): Q16.16 трансформация с вершинным кэшем, 24-битным клиппингом ближней плоскости (`w_near`) и `1/w` через `CLZ` + Ньютон-Рафсон, 16-битный Z-буфер, правило top-left fill + `inclusive_right` для герметизации стыков непрозрачных примитивов, перспективная коррекция подспанами 16/32px без деления (в стиле Quake), DDA-рёбра + Q20 reciprocal LUT, 7 быстрых PoT-конвейеров (opaque, 1-bit cutout, skybox 32-bit, Z-RO, 8-bit soft alpha Z-RO/Z-RW, `MODULATE` flat/Gouraud), `ADD`/`HALF`/`SUB`, локальный рэйкастинг `Group.pick()` с кэшированным AABB |
+| **3D (M3G / Mascot)** | [`../src/Runtime/m3g/midp_m3g_imports.h`](../src/Runtime/m3g/midp_m3g_imports.h) | Опциональная библиотека `libmidp_3d.a` ([`midp_m3g.cpp`](../src/Runtime/m3g/midp_m3g.cpp), `-O3 -fomit-frame-pointer`): Q16.16 трансформация с вершинным кэшем, `midp_3d_draw_background` (`Background` image/mode/crop), 24-битным клиппингом ближней плоскости (`w_near`) и `1/w` через `CLZ` + Ньютон-Рафсон, 16-битный Z-буфер, правило top-left fill + `inclusive_right` для герметизации стыков непрозрачных примитивов, перспективная коррекция подспанами 16/32px без деления (в стиле Quake), DDA-рёбра + Q20 reciprocal LUT, 7 быстрых PoT-конвейеров (opaque, 1-bit cutout, skybox 32-bit, Z-RO, 8-bit soft alpha Z-RO/Z-RW, `MODULATE` flat/Gouraud), `ADD`/`HALF`/`SUB`, локальный рэйкастинг `Group.pick()` с кэшированным AABB |
 
 ---
 
@@ -25,7 +25,7 @@
    - Массивы пикселей (`int[] argb` для `drawRGB`/`getRGB`/`drawPixels`) и 3D-буферы (`pos_xyz_q16`, `uv_q16`, `colors_argb`, `norms_q14`, `indices_u16`, матрицы `4x4` `Q16.16`) передаются через `org.teavm.interop.Address` без копирования.
    - Строки (`drawString`, пути `PAK`, имена `RecordStore`, логи) передаются как UTF-8 байтовый буфер `(Address ptr, int32_t len)`.
 2. **Жизненный цикл и корутины TeaVM (`BootstrapMain` → `MidpRuntime`):**
-   - TeaVM C-backend использует кооперативные stackless-корутины (`fiber.c`, заменён на `nanosleep` на Linux) и однопоточный компактирующий GC (`GC.c` патчен в `BuildPipeline.FixTeaVmMonitorGcBug` для безопасного перемещения `Object$Monitor`).
+   - TeaVM C-backend использует кооперативные stackless-корутины (`fiber.c`, заменён на `nanosleep` на Linux) и однопоточный компактирующий GC (`GC.c` патчен в `BuildPipeline.FixTeaVmMonitorGcBug` для безопасного перемещения `Object$Monitor`, а `FixTeaVmArm32AlignmentBug` гарантирует 8-байтное выравнивание кучи и смещения `TEAVM_ARRAY_DATA` на 32-битном ARM), а патчи `CoroutineTransformation` и `TypeInferer` встроены в `toolchains/teavm/teavm-spi-fix.jar`.
    - Главный цикл периодически вызывает `midp_c_tick()` и `midp_c_report_heap(...)` для обновления ввода, оверлея и `--debug-hud`.
 3. **Запрет на `float` в горячем C/C++ контуре:**
    - Масштабирование 2D-экрана, альфа-блендинг RGB565, `drawRegion`, 3D-растеризация треугольников (`raster_triangle`) и синтез аудио реализованы строго в целочисленной арифметике (`int32_t`, `int64_t`, `Q16.16`).
@@ -45,9 +45,9 @@
 | `debug_hud` | `1` \| `0` | Показ жёлтой строки `FPS / IMG / JVM / T` поверх кадра |
 | `key_up`, `key_down`, `key_left`, `key_right`, `key_a`, `key_b`, `key_x`, `key_y`, `key_l1`, `key_r1`, `key_l2`, `key_r2`, `key_start` | Целый код клавиши J2ME (`!= 0`, например `-5` = `FIRE`, `-6` = `SOFT1`, `-7` = `SOFT2`, `48` = `'0'`, `42` = `'*'`, `35` = `'#'`) | Переопределение физической кнопки. Важно: значение `0` пропускается парсером, поэтому цифра `0` задаётся своим ASCII-кодом `48` |
 
-### Переменные окружения для headless-проверки (`--target host`)
+### Переменные окружения для headless-проверки (`--target host` и `--target miyoo`)
 
-* `MIDP_HEADLESS=1` — запуск без окна Win32;
+* `MIDP_HEADLESS=1` — запуск без создания окна Win32 (`host`) и без вывода видео/fbcon SDL (`miyoo`);
 * `MIDP_HEADLESS_FRAMES=<N>` — выход с кодом `0` после `N` кадров;
 * `MIDP_HEADLESS_KEYS="<frame>:<BTN>[:<dur>],..."` — нажать кнопку `BTN` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`) на кадре `<frame>` на `<dur>` кадров (по умолчанию `4`);
 * `MIDP_HEADLESS_SNAP_PREFIX=<prefix>` и `MIDP_HEADLESS_SNAPS="<f1>,<f2>,..."` — сохранять `<prefix>_<frame>.bmp` на заданных кадрах;

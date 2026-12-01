@@ -335,3 +335,76 @@ void midp_image_get_rgb(int32_t handle, int32_t *dst_argb, int32_t offset,
         }
     }
 }
+
+bool midp_image_set_m3g_bytes(int32_t handle, int32_t x, int32_t y, int32_t w, int32_t h,
+                              int32_t m3g_format, const uint8_t *bytes, int32_t bytes_len) {
+    MidpImage *img = midp_image_slot_mut(handle);
+    if (!img || !img->is_mutable || !img->rgb565 || !bytes) return false;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > img->width || y + h > img->height) return false;
+
+    int32_t bpp = 0;
+    bool has_alpha = false;
+    switch (m3g_format) {
+        case 96:  bpp = 1; has_alpha = true;  break; /* ALPHA */
+        case 97:  bpp = 1; has_alpha = false; break; /* LUMINANCE */
+        case 98:  bpp = 2; has_alpha = true;  break; /* LUMINANCE_ALPHA */
+        case 99:  bpp = 3; has_alpha = false; break; /* RGB */
+        case 100: bpp = 4; has_alpha = true;  break; /* RGBA */
+        default: return false;
+    }
+
+    int64_t needed = (int64_t)w * (int64_t)h * (int64_t)bpp;
+    if ((int64_t)bytes_len < needed) return false;
+
+    if (has_alpha && !img->alpha) {
+        size_t total = (size_t)img->width * (size_t)img->height;
+        uint8_t *abuf = (uint8_t *)malloc(total);
+        if (!abuf) return false;
+        memset(abuf, 0xFF, total);
+        img->alpha = abuf;
+        img->alpha_mode = MIDP_ALPHA_8BIT;
+        if (handle > 0) g_pool_bytes += (uint32_t)total;
+    }
+
+    const uint8_t *src = bytes;
+    for (int32_t row = 0; row < h; row++) {
+        size_t row_off = (size_t)(y + row) * (size_t)img->width + (size_t)x;
+        uint16_t *dst_px = img->rgb565 + row_off;
+        uint8_t *dst_a = img->alpha ? (img->alpha + row_off) : NULL;
+
+        if (m3g_format == 99) {
+            for (int32_t col = 0; col < w; col++) {
+                dst_px[col] = midp_rgb888_to_565(src[0], src[1], src[2]);
+                if (dst_a) dst_a[col] = 0xFFu;
+                src += 3;
+            }
+        } else if (m3g_format == 100) {
+            for (int32_t col = 0; col < w; col++) {
+                dst_px[col] = midp_rgb888_to_565(src[0], src[1], src[2]);
+                if (dst_a) dst_a[col] = src[3];
+                src += 4;
+            }
+        } else if (m3g_format == 97) {
+            for (int32_t col = 0; col < w; col++) {
+                uint8_t v = src[0];
+                dst_px[col] = midp_rgb888_to_565(v, v, v);
+                if (dst_a) dst_a[col] = 0xFFu;
+                src += 1;
+            }
+        } else if (m3g_format == 98) {
+            for (int32_t col = 0; col < w; col++) {
+                uint8_t v = src[0];
+                dst_px[col] = midp_rgb888_to_565(v, v, v);
+                if (dst_a) dst_a[col] = src[1];
+                src += 2;
+            }
+        } else {
+            for (int32_t col = 0; col < w; col++) {
+                dst_px[col] = 0xFFFFu;
+                if (dst_a) dst_a[col] = src[0];
+                src += 1;
+            }
+        }
+    }
+    return true;
+}

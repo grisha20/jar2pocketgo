@@ -10,6 +10,10 @@ public final class Native3DBridge {
     @Import(name = "midp_3d_bind_target") @Unmanaged
     public static native void bindTarget(int imgHandle, int clearColor, int clearDepth, int bgArgb);
 
+    @Import(name = "midp_3d_draw_background") @Unmanaged
+    public static native void drawBackground(int imgHandle, int bgArgb, int modeX, int modeY,
+                                             int cropX, int cropY, int cropW, int cropH);
+
     @Import(name = "midp_3d_set_viewport") @Unmanaged
     public static native void setViewport(int x, int y, int w, int h);
 

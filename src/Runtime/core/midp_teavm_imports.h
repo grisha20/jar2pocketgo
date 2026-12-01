@@ -35,6 +35,8 @@ int32_t midp_c_img_height(int32_t handle);
 int32_t midp_c_img_is_mutable(int32_t handle);
 void midp_c_img_get_rgb(int32_t handle, void *dst_argb, int32_t offset,
                         int32_t scanlength, int32_t x, int32_t y, int32_t w, int32_t h);
+int32_t midp_c_img_set_m3g_bytes(int32_t handle, int32_t x, int32_t y, int32_t w, int32_t h,
+                                 int32_t m3g_format, void *bytes, int32_t len);
 int32_t midp_c_zlib_inflate(void *src, int32_t src_len, void *dst, int32_t dst_cap);
 
 /* Graphics */
@@ -96,6 +98,7 @@ int32_t midp_c_rms_add_record(int32_t handle, void *buf, int32_t len);
 int32_t midp_c_rms_set_record(int32_t handle, int32_t rec_id, void *buf, int32_t len);
 int32_t midp_c_rms_delete_record(int32_t handle, int32_t rec_id);
 int32_t midp_c_rms_list_ids(int32_t handle, void *out_ids, int32_t max_ids);
+int32_t midp_c_rms_list_stores(void *out_utf8, int32_t cap, void *out_bytes_i32);
 
 /* Audio */
 int32_t midp_c_audio_play_tone(int32_t note, int32_t dur_ms, int32_t vol);

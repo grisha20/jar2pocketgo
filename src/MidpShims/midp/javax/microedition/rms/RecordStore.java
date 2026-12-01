@@ -50,7 +50,36 @@ public class RecordStore {
     }
 
     public static String[] listRecordStores() {
-        return null;
+        byte[] buf = new byte[4096];
+        int[] outLen = new int[1];
+        int count = NativeBridge.cRmsListStores(Address.ofData(buf), buf.length, Address.ofData(outLen));
+        if (count <= 0) return null;
+        int total = outLen[0];
+        if (total > buf.length) {
+            buf = new byte[total];
+            count = NativeBridge.cRmsListStores(Address.ofData(buf), buf.length, Address.ofData(outLen));
+            if (count <= 0) return null;
+            total = Math.min(outLen[0], buf.length);
+        }
+        String[] res = new String[count];
+        int idx = 0, start = 0;
+        for (int i = 0; i < total && idx < count; i++) {
+            if (buf[i] == 0) {
+                try {
+                    res[idx++] = new String(buf, start, i - start, "UTF-8");
+                } catch (Exception e) {
+                    res[idx++] = new String(buf, start, i - start);
+                }
+                start = i + 1;
+            }
+        }
+        if (idx == 0) return null;
+        if (idx < count) {
+            String[] shrunk = new String[idx];
+            System.arraycopy(res, 0, shrunk, 0, idx);
+            return shrunk;
+        }
+        return res;
     }
 
     private void ensureOpen() throws RecordStoreNotOpenException {

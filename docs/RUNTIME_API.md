@@ -11,12 +11,12 @@ The 2D runtime core is split into 6 **C99** modules (`-Wall -Wextra -Werror`) ta
 | Module | Header | Responsibility |
 | :--- | :--- | :--- |
 | **Core** | [`../src/Runtime/core/midp_core.h`](../src/Runtime/core/midp_core.h) | Init/shutdown (`midp_runtime_init`, `midp_runtime_tick`), `game.cfg`, `Q16.16` fixed-point helpers, `MIDP_LOG_ONCE`, `--debug-hud` stats, TeaVM bridge [`midp_teavm_bridge.c`](../src/Runtime/core/midp_teavm_bridge.c) |
-| **Graphics** | [`../src/Runtime/gfx/midp_gfx.h`](../src/Runtime/gfx/midp_gfx.h) | Virtual RGB565 framebuffer, `MidpImage` pool, `stb_image` decoder, `drawRegion` (8 transforms), Nokia UI `DirectGraphics`, Cyrillic bitmap font (6×8/8×12/8×16), 4 scaling modes (incl. 2×2 contrast-preserving downscale), `midp_gfx_dump_bmp` |
+| **Graphics** | [`../src/Runtime/gfx/midp_gfx.h`](../src/Runtime/gfx/midp_gfx.h) | Virtual RGB565 framebuffer, `MidpImage` pool, `stb_image` decoder, `midp_c_img_set_m3g_bytes` (`Image2D.set`), `drawRegion` (8 transforms), Nokia UI `DirectGraphics`, Cyrillic bitmap font (6×8/8×12/8×16), 4 scaling modes (incl. 2×2 contrast-preserving downscale), `midp_gfx_dump_bmp` |
 | **Input** | [`../src/Runtime/input/midp_input.h`](../src/Runtime/input/midp_input.h) | PocketGo/Host button mapping, `GameCanvas` masks, softkeys (`nokia`/`siemens`/`motorola`), `key_*` overrides from `game.cfg`, on-screen Numpad overlay (`SELECT+L1`) |
-| **Storage** | [`../src/Runtime/storage/midp_storage.h`](../src/Runtime/storage/midp_storage.h) | Binary search & reads from `data.pak` (`PAK0`) with `res/` fallback, atomic `RecordStore` (`RMS0`) persistence in `rms/` |
+| **Storage** | [`../src/Runtime/storage/midp_storage.h`](../src/Runtime/storage/midp_storage.h) | Binary search & reads from `data.pak` (`PAK0`) with `res/` fallback, atomic `RecordStore` (`RMS0`) persistence & `midp_c_rms_list_stores` enumeration in `rms/` |
 | **Audio** | [`../src/Runtime/audio/midp_audio.h`](../src/Runtime/audio/midp_audio.h) | `22050 Hz` Mono S16 mixer, `playTone`, PCM WAV, 8-voice integer MIDI synthesizer (`Q0.32` phase table), safe stubs for AMR/unsupported codecs |
 | **Platform** | [`../src/Runtime/platform/midp_platform.h`](../src/Runtime/platform/midp_platform.h) | HAL over [`platform_miyoo.c`](../src/Runtime/platform/platform_miyoo.c) (`SDL 1.2.15`) and [`platform_host.c`](../src/Runtime/platform/platform_host.c) (`Win32 GDI/DIB` + `WaveOut` + headless) |
-| **3D (M3G / Mascot)** | [`../src/Runtime/m3g/midp_m3g_imports.h`](../src/Runtime/m3g/midp_m3g_imports.h) | Optional `libmidp_3d.a` ([`midp_m3g.cpp`](../src/Runtime/m3g/midp_m3g.cpp), `-O3 -fomit-frame-pointer`): Q16.16 transform with vertex cache, 24-bit near-plane clipping (`w_near`), & `CLZ` + Newton-Raphson `1/w`, 16-bit Z-buffer, top-left fill rule + opaque `inclusive_right` seam sealing, Quake-style 16/32px division-free perspective-correct subspans, DDA edges + Q20 reciprocal LUT, 7 PoT texture fast paths (opaque, 1-bit cutout, skybox 32-bit, Z-RO, 8-bit soft alpha Z-RO/Z-RW, `MODULATE` flat/Gouraud), `ADD`/`HALF`/`SUB` blend modes, local-space `Group.pick()` with cached AABB |
+| **3D (M3G / Mascot)** | [`../src/Runtime/m3g/midp_m3g_imports.h`](../src/Runtime/m3g/midp_m3g_imports.h) | Optional `libmidp_3d.a` ([`midp_m3g.cpp`](../src/Runtime/m3g/midp_m3g.cpp), `-O3 -fomit-frame-pointer`): Q16.16 transform with vertex cache, `midp_3d_draw_background` (`Background` image/mode/crop), 24-bit near-plane clipping (`w_near`) & `CLZ` + Newton-Raphson `1/w`, 16-bit Z-buffer, top-left fill rule + opaque `inclusive_right` seam sealing, Quake-style 16/32px division-free perspective-correct subspans, DDA edges + Q20 reciprocal LUT, 7 PoT texture fast paths (opaque, 1-bit cutout, skybox 32-bit, Z-RO, 8-bit soft alpha Z-RO/Z-RW, `MODULATE` flat/Gouraud), `ADD`/`HALF`/`SUB` blend modes, local-space `Group.pick()` with cached AABB |
 
 ---
 
@@ -27,7 +27,7 @@ The 2D runtime core is split into 6 **C99** modules (`-Wall -Wextra -Werror`) ta
    - Pixel arrays (`int[] argb` for `drawRGB`/`getRGB`/`drawPixels`) and 3D buffers (`pos_xyz_q16`, `uv_q16`, `colors_argb`, `norms_q14`, `indices_u16`, `4x4` `Q16.16` matrices) are passed zero-copy via `org.teavm.interop.Address`.
    - Strings (`drawString`, `PAK` paths, `RecordStore` names, logs) are passed as UTF-8 byte buffers `(Address ptr, int32_t len)`.
 2. **TeaVM Coroutine Lifecycle (`BootstrapMain` → `MidpRuntime`):**
-   - TeaVM's C backend uses cooperative stackless coroutines (`fiber.c`, patched to `nanosleep` on Linux) and a single-threaded compacting GC (`GC.c` patched in `BuildPipeline` for safe `Object$Monitor` relocation).
+   - TeaVM's C backend uses cooperative stackless coroutines (`fiber.c`, patched to `nanosleep` on Linux) and a single-threaded compacting GC (`GC.c` patched in `BuildPipeline` for safe `Object$Monitor` relocation, plus `FixTeaVmArm32AlignmentBug` for 8-byte heap alignment and offset-relative `TEAVM_ARRAY_DATA` on 32-bit ARM), alongside `CoroutineTransformation` and `TypeInferer` patches bundled in `toolchains/teavm/teavm-spi-fix.jar`.
    - The main loop periodically calls `midp_c_tick()` and `midp_c_report_heap(...)` to poll input, render the overlay, and update `--debug-hud`.
 3. **No `float` in hot C/C++ paths:**
    - 2D screen scaling, RGB565 blending, `drawRegion`, 3D triangle rasterization (`raster_triangle`), and audio synthesis are implemented strictly in integer/fixed-point arithmetic (`int32_t`, `int64_t`, `Q16.16`).
@@ -47,9 +47,9 @@ The 2D runtime core is split into 6 **C99** modules (`-Wall -Wextra -Werror`) ta
 | `debug_hud` | `1` \| `0` | Show the yellow `FPS / IMG / JVM / T` status bar |
 | `key_up`, `key_down`, `key_left`, `key_right`, `key_a`, `key_b`, `key_x`, `key_y`, `key_l1`, `key_r1`, `key_l2`, `key_r2`, `key_start` | Integer J2ME key code (`!= 0`, e.g. `-5` = `FIRE`, `-6` = `SOFT1`, `-7` = `SOFT2`, `48` = `'0'`, `42` = `'*'`, `35` = `'#'`) | Remap physical buttons. Note: `0` is ignored by the parser, so key `'0'` must be written as ASCII `48` |
 
-### Environment Variables for Headless Testing (`--target host`)
+### Environment Variables for Headless Testing (`--target host` & `--target miyoo`)
 
-* `MIDP_HEADLESS=1` — run without creating a Win32 window;
+* `MIDP_HEADLESS=1` — run without creating a Win32 window (`host`) or SDL video/fbcon output (`miyoo`);
 * `MIDP_HEADLESS_FRAMES=<N>` — exit with code `0` after `N` frames;
 * `MIDP_HEADLESS_KEYS="<frame>:<BTN>[:<dur>],..."` — press `BTN` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`) on `<frame>` for `<dur>` frames (default `4`);
 * `MIDP_HEADLESS_SNAP_PREFIX=<prefix>` & `MIDP_HEADLESS_SNAPS="<f1>,<f2>,..."` — dump `<prefix>_<frame>.bmp` at specified frames;

@@ -117,6 +117,8 @@ void midp_image_release(int32_t handle);
 const MidpImage *midp_image_get(int32_t handle);
 void midp_image_get_rgb(int32_t handle, int32_t *dst_argb, int32_t offset,
                         int32_t scanlength, int32_t x, int32_t y, int32_t w, int32_t h);
+bool midp_image_set_m3g_bytes(int32_t handle, int32_t x, int32_t y, int32_t w, int32_t h,
+                              int32_t m3g_format, const uint8_t *bytes, int32_t bytes_len);
 
 /* Graphics state & drawing */
 void midp_graphics_reset(MidpGraphics *g, int32_t image_handle);

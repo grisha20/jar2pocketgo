@@ -7,9 +7,12 @@
 #include <string.h>
 
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <direct.h>
 #define midp_mkdir(p) _mkdir(p)
 #else
+#include <dirent.h>
 #include <sys/stat.h>
 #define midp_mkdir(p) mkdir((p), 0755)
 #endif
@@ -359,4 +362,85 @@ int32_t midp_rms_list_ids(int32_t store_handle, int32_t *out_ids, int32_t max_id
         }
     }
     return n;
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static void unsanitize_store_name(const char *file_stem, char *out, size_t cap) {
+    size_t w = 0;
+    for (size_t i = 0; file_stem[i] && w + 1 < cap; ) {
+        if (file_stem[i] == '_' && file_stem[i + 1] && file_stem[i + 2]) {
+            int hi = hex_nibble(file_stem[i + 1]);
+            int lo = hex_nibble(file_stem[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                unsigned char ch = (unsigned char)((hi << 4) | lo);
+                bool unencoded = ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_');
+                if (!unencoded && ch != 0) {
+                    out[w++] = (char)ch;
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out[w++] = file_stem[i++];
+    }
+    out[w] = '\0';
+}
+
+static void append_store_filename(const char *fname, uint8_t *out_utf8, int32_t cap,
+                                  int32_t *count, int32_t *total_bytes) {
+    size_t flen = strlen(fname);
+    if (flen <= 4u || strcmp(fname + flen - 4u, ".rms") != 0) return;
+
+    char stem[256];
+    size_t stem_len = flen - 4u;
+    if (stem_len >= sizeof(stem)) stem_len = sizeof(stem) - 1u;
+    memcpy(stem, fname, stem_len);
+    stem[stem_len] = '\0';
+
+    char name[256];
+    unsanitize_store_name(stem, name, sizeof(name));
+    int32_t nlen = (int32_t)strlen(name) + 1;
+    if (out_utf8 && *total_bytes + nlen <= cap) {
+        memcpy(out_utf8 + *total_bytes, name, (size_t)nlen);
+    }
+    *total_bytes += nlen;
+    (*count)++;
+}
+
+int32_t midp_rms_list_stores(uint8_t *out_utf8, int32_t cap, int32_t *out_bytes) {
+    int32_t count = 0;
+    int32_t total_bytes = 0;
+
+#ifdef _WIN32
+    char pattern[512];
+    snprintf(pattern, sizeof(pattern), "%s/*.rms", g_rms_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                append_store_filename(fd.cFileName, out_utf8, cap, &count, &total_bytes);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(g_rms_dir);
+    if (d) {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            append_store_filename(ent->d_name, out_utf8, cap, &count, &total_bytes);
+        }
+        closedir(d);
+    }
+#endif
+
+    if (out_bytes) *out_bytes = total_bytes;
+    return count;
 }

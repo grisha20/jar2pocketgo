@@ -139,6 +139,11 @@ void midp_c_img_get_rgb(int32_t handle, void *dst_argb, int32_t offset,
     midp_image_get_rgb(handle, (int32_t *)dst_argb, offset, scanlength, x, y, w, h);
 }
 
+int32_t midp_c_img_set_m3g_bytes(int32_t handle, int32_t x, int32_t y, int32_t w, int32_t h,
+                                 int32_t m3g_format, void *bytes, int32_t len) {
+    return midp_image_set_m3g_bytes(handle, x, y, w, h, m3g_format, (const uint8_t *)bytes, len) ? 1 : 0;
+}
+
 /* Graphics */
 void midp_c_draw_line(void *gs, int32_t x1, int32_t y1, int32_t x2, int32_t y2) {
     MidpGraphics g; unpack_graphics(gs, &g); midp_draw_line(&g, x1, y1, x2, y2);
@@ -259,6 +264,9 @@ int32_t midp_c_rms_delete_record(int32_t h, int32_t id) {
 }
 int32_t midp_c_rms_list_ids(int32_t h, void *out_ids, int32_t max_ids) {
     return midp_rms_list_ids(h, (int32_t *)out_ids, max_ids);
+}
+int32_t midp_c_rms_list_stores(void *out_utf8, int32_t cap, void *out_bytes_i32) {
+    return midp_rms_list_stores((uint8_t *)out_utf8, cap, (int32_t *)out_bytes_i32);
 }
 
 /* Audio */

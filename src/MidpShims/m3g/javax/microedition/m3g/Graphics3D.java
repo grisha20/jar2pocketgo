@@ -96,13 +96,24 @@ public final class Graphics3D {
 
     public void clear(Background background) {
         if (targetHandle < 0) return;
-        int clearColor = (background == null || background.isColorClearEnabled()) ? 1 : 0;
-        int clearDepth = (background == null || background.isDepthClearEnabled()) ? 1 : 0;
-        if (clearDepth != 0 && depthClean) clearDepth = 0;
+        boolean clearColor = (background == null || background.isColorClearEnabled());
+        boolean clearDepth = (background == null || background.isDepthClearEnabled());
+        if (clearDepth && depthClean) clearDepth = false;
         int argb = (background != null) ? background.getColor() : 0xFF000000;
-        if (clearColor != 0 || clearDepth != 0) {
-            Native3DBridge.bindTarget(targetHandle, clearColor, clearDepth, argb);
-            if (clearDepth != 0) depthClean = true;
+        Image2D bgImg = (clearColor && background != null) ? background.getImage() : null;
+        int bgImgHandle = (bgImg != null) ? bgImg.internalHandle() : 0;
+        if (clearColor && bgImgHandle > 0) {
+            Native3DBridge.bindTarget(targetHandle, 0, clearDepth ? 1 : 0, argb);
+            Native3DBridge.drawBackground(
+                bgImgHandle, argb,
+                background.getImageModeX(), background.getImageModeY(),
+                background.getCropX(), background.getCropY(),
+                background.getCropWidth(), background.getCropHeight()
+            );
+            if (clearDepth) depthClean = true;
+        } else if (clearColor || clearDepth) {
+            Native3DBridge.bindTarget(targetHandle, clearColor ? 1 : 0, clearDepth ? 1 : 0, argb);
+            if (clearDepth) depthClean = true;
         }
     }
 
@@ -148,7 +159,7 @@ public final class Graphics3D {
             ambientR = clamp255(ambientR + r);
             ambientG = clamp255(ambientG + g);
             ambientB = clamp255(ambientB + b);
-        } else {
+        } else if (r != 0 || g != 0 || b != 0) {
             dirR = clamp255(dirR + r);
             dirG = clamp255(dirG + g);
             dirB = clamp255(dirB + b);

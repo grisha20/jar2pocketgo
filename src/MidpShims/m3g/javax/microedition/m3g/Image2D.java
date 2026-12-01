@@ -1,6 +1,8 @@
 package javax.microedition.m3g;
 
+import jar2pocketgo.NativeBridge;
 import javax.microedition.lcdui.Image;
+import org.teavm.interop.Address;
 
 public class Image2D extends Object3D {
     public static final int ALPHA           = 96;
@@ -109,6 +111,20 @@ public class Image2D extends Object3D {
     public int getWidth() { return width; }
     public int getHeight() { return height; }
     public boolean isMutable() { return lcduiImage.isMutable(); }
+
+    public void set(int x, int y, int width, int height, byte[] image) {
+        if (image == null) throw new NullPointerException();
+        if (!isMutable()) throw new IllegalStateException();
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            x + width > this.width || y + height > this.height) {
+            throw new IllegalArgumentException();
+        }
+        int ok = NativeBridge.cImgSetM3gBytes(
+            lcduiImage.internalHandle(), x, y, width, height, format,
+            Address.ofData(image), image.length
+        );
+        if (ok == 0) throw new IllegalArgumentException();
+    }
 
     public int internalHandle() {
         return lcduiImage != null ? lcduiImage.internalHandle() : 0;

@@ -43,6 +43,7 @@ void midp_rms_shutdown(void);
 int32_t midp_rms_open(const char *name, bool create_if_missing);
 void midp_rms_close(int32_t store_handle);
 bool midp_rms_delete_store(const char *name);
+int32_t midp_rms_list_stores(uint8_t *out_utf8, int32_t cap, int32_t *out_bytes);
 
 int32_t midp_rms_get_num_records(int32_t store_handle);
 int32_t midp_rms_get_next_record_id(int32_t store_handle);
