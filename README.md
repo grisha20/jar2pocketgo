@@ -25,11 +25,11 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
   TeaVM 0.14.1 AOT (merges game classes + MidpShims -> C99 sources)
         │
         ├──► --target host  ──► zig cc (x86_64-windows) + Win32 GDI/DIB + WaveOut -> <game>.exe
-        └──► --target miyoo ──► zig cc (arm-linux-musleabi, arm926ej_s, soft-float) + SDL 1.2 -> <game>.elf
+        └──► --target miyoo ──► zig cc (Thumb-1 all.c + ARMv5TE -marm runtime, arm926ej_s) + SDL 1.2 -> <game>.elf
 ```
 
 ### Runtime Highlights
-- **No JVM overhead:** compiles directly to native ARMv5TE machine code (`-marm`, `-O2`).
+- **No JVM overhead:** compiles TeaVM C99 (`all.c`) to compact 16-bit **Thumb-1** (`thumb-linux-musleabi`, with `-m`, `teavm_sparse_callsites[]`, stripped dead callsites, `MADV_DONTNEED` heap uncommit) linked via EABI interworking against 32-bit **ARMv5TE (`-marm`)** 2D/3D runtime libraries, plus zero-cost env-gated **`MIDP_PROFILE=1`** telemetry.
 - **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer with `Q16.16` transforms, Z-buffer, `CLZ`-based perspective approximation, vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
 - **3D & Vendor APIs:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (with zlib decompression), `Camera`, `Fog`, keyframe animation.
@@ -45,7 +45,8 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | :--- | :--- | :--- | :--- | :--- |
 | **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, fan HD mod) | 320×240 | **31–33 FPS avg on PocketGo v1** | Fan HD mod (`ae-mods.ru`, **not** the original low-res release; `512×512 RGBA` textures) with 16/32px perspective correction. Real hardware (`720 MHz`, `~6.7 MB VmRSS`): `31–33 FPS` avg, `18–19 FPS` in heavy campfire scenes with houses & NPCs (`18–20 FPS` at `408 MHz`) |
 | **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS on PocketGo v1** | Measured on real hardware (`clock=702` in `gmenu2x` shortcut); `28–33 FPS` before Q20 LUT & vertex cache optimizations |
-| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–29 FPS on PocketGo v1** | Measured on real hardware (`696 MHz`, `~18.5 MB` system RAM, `IMG ~4.5 MB`, `JVM 3.1–4.5 MB`); `Q28.4` subpixel rasterizer, `WRAP_CLAMP`, `SELECT`-chord FPS controls ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), `RecordStore.listRecordStores()` world save/load, M3G `Background` image/crop & `Image2D.set`, TeaVM `TypeInferer` & ARM32 8-byte heap alignment fixes |
+| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–33 FPS on PocketGo v1** | Measured on real hardware (`696–720 MHz`, **`1270 KB` ELF `-46.5%`**, `-64.8% RW_DATA`, `~19.6 MB VmPeak`, `30–33 FPS` spawn cap / `25–29 FPS` heavy terrain, `0` Thumb-1 overhead); `Q28.4` subpixel rasterizer, `WRAP_CLAMP`, `SELECT`-chord FPS controls ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), `RecordStore.listRecordStores()` world save/load, M3G `Background` image/crop & `Image2D.set`, TeaVM `TypeInferer` & ARM32 8-byte heap alignment fixes |
+| **Racing Time 2** | LG GD330 ARM binary → J2ME / M3G port | 240×320 | **10.8 FPS peak / 3.1–4.7 FPS dense city on PocketGo v1** | Measured on real hardware (`720 MHz`): Thumb-1 `all.c`, `-m`, `teavm_sparse_callsites[]`, stripped dead callsites, `MADV_DONTNEED`, and integer Q16/Q32 M3G paths cut ELF from **`3200 → 1163 KB` (`-63.7%`)** and `VmSwap` from **`8.9 → 3.3 MB`** with **`0` swap faults** during racing (up from `6.7 FPS` peak and `0.1–0.4 FPS` in dense city/tunnel); case-safe `SimpleFileNameProvider` & `Class.forName`/`newInstance` registry |
 | **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` scenes) | 320×240 | Verified on host (`103–111 FPS`), ELF built | Binary `.m3g` `Loader` + synthesized stubs for stripped online classes |
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` scenes) | 320×240 | Verified on host (`~111 FPS`), ELF built | Builds cleanly out of the box |
 | **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Verified on host (`~32 FPS` game cap), ELF built | Full `.mbac` skeletal hierarchy & `MidpTimer` support |
@@ -66,9 +67,9 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | :---: | :---: | :---: |
 | ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) | ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
 
-| MeCraft (PocketGo v1) |
-| :---: |
-| ![MeCraft on PocketGo v1](docs/media/mecraft.png) |
+| MeCraft (PocketGo v1) | Racing Time 2 |
+| :---: | :---: |
+| ![MeCraft on PocketGo v1](docs/media/mecraft.png) | ![Racing Time 2](docs/media/racing_time_2.png) |
 
 ---
 
@@ -81,7 +82,7 @@ The CLI is written in C# (.NET 9) and configured via [`toolchains/profiles.json`
 3. **Zig 0.13.0** (`zig.exe` used as a drop-in C/C++ cross-compiler & `lld` linker, avoiding WSL/Docker) — path configured in `targets.*.cc` (default: `../tools/zig-windows-x86_64-0.13.0/zig.exe`)
 4. **MiyooCFW Toolchain / Sysroot** (`SDL 1.2.15`, `uClibc`, `libgcc.a`) for `--target miyoo` — path configured in `targets.miyoo.sysroot` and `gccLibDir` (default: `../toolchain/miyoo/`)
 
-> TeaVM `0.14.1` and the `CoroutineTransformation` / `TypeInferer` SPI patches (`teavm-spi-fix.jar`) are already bundled in `toolchains/teavm/`.
+> TeaVM `0.14.1` and the `CoroutineTransformation` / `TypeInferer` / `SimpleFileNameProvider` SPI patches (`teavm-spi-fix.jar`) are already bundled in `toolchains/teavm/`.
 
 ---
 

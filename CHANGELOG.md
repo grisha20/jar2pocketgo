@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.2.2 — 2026-12-01
+
+### ARM9 / MiyooCFW Memory, Codegen & `MIDP_PROFILE=1`
+- Switched TeaVM AOT C output (`all.c`) on `--target miyoo` to real 16-bit Thumb-1 (`-target thumb-linux-musleabi -mcpu=arm926ej_s -O2`) with EABI interworking against 32-bit `-marm` native 2D/3D libraries (`libmidp_sdl.a`, `libmidp_3d.a`), cutting executable `.text` by `40–58%` without slowing down Java code paths.
+- Enabled TeaVM `-m` (`--minify`) and added `BuildPipeline` post-processing passes: `const` callsite/stack descriptors, `CompactCallSitesIfObfuscated()` (`teavm_sparse_callsites[]` + binary search `teavm_find_callsite`), `StripDeadCallSites()` in all functions without `TEAVM_TRY` (shrinking `RW_DATA` by up to `89%`), and `MADV_DONTNEED` inside `teavm_virtualUncommit` (`memory.c`, guarded by `teavm_mmap_fallback`).
+- Added zero-overhead env-gated runtime + GC profiler (`MIDP_PROFILE=1` + `InstrumentTeaVmGcProfiler`), printing 2-second `[PROF]` breakdowns (`fps`, `3d` calls/tris, `drawrgb`, `present`/`blit`, `gc`, `other`) to `stderr` / `jar2pocketgo.log`.
+
+### 2D Runtime & M3G Shim Optimizations
+- Split `midp_draw_rgb` in `midp_gfx.c` into dedicated opaque and alpha loops with early skip (`a <= 3`) before `midp_argb_to_565()`, and added dirty-flag border clearing (`g_hw_fb_border_dirty`) in `midp_gfx_present()`.
+- Added bit-exact integer `Transform.floatToQ16()` / `floatToQ32()` conversions (`Float.floatToRawIntBits`), cached `Camera.internalProjQ16()`, and integer `Q32 -> Q16` `VertexBuffer` position/UV flattening (eliminating software `__aeabi_fmul` overhead per vertex on ARM9).
+
+### Obfuscated & Dynamic-Reflection MIDlet Compatibility
+- Added `SimpleFileNameProvider.java` SPI patch (`toolchains/teavm/patches/SimpleFileNameProvider.java`, bundled in `teavm-spi-fix.jar`) escaping uppercase ASCII letters as `@u<lower>` so obfuscated classes differing only by case (`A.class` vs `a.class`) never overwrite each other on Windows NTFS.
+- Added automatic dynamic reflection registry across `JarSanitizer` → `BootstrapCodegen` → `PakResources.registerClass()` / `forName()` / `newInstance()` so obfuscated/ported MIDlets using `Class.forName(lit).newInstance()` instantiate cleanly under TeaVM AOT.
+
+### Real PocketGo v1 Verification
+- **Racing Time 2** (`240×320`, `720 MHz`): ELF reduced `3200 → 1163 KB` (`-63.7%`), `.text` `2543 → 1070 KB`, `RW_DATA` `626 → 68 KB`, `VmSwap` `8964 → 3364 kB` (`0` swap faults in race); frame rate jumped from `6.7 → 10.8 FPS` peak and `0.1–0.4 → 3.1–4.7 FPS` in dense city & tunnel scenes ([`docs/media/racing_time_2.png`](docs/media/racing_time_2.png)).
+- **MeCraft** (`320×240`, `720 MHz`): ELF reduced `2373 → 1270 KB` (`-46.5%`), `RW_DATA` `590 → 208 KB` (`-64.8%`), `VmPeak` `34.5 → 19.6 MB`; `30–33 FPS` spawn cap and `0` Thumb-1 slowdown confirmed via `[PROF]` ARM vs Thumb-1 benchmark (`18.8–19.3 ms/frame` Java time in both modes).
+
 ## v0.2.1 — 2026-12-01
 
 ### Subpixel M3G Rasterizer, `WRAP_CLAMP`, `SELECT`-Chords & MeCraft Example

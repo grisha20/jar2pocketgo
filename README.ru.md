@@ -25,11 +25,11 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
   TeaVM 0.14.1 AOT (классы игры + MidpShims -> код на C99)
         │
         ├──► --target host  ──► zig cc (x86_64-windows) + Win32 GDI/DIB + WaveOut -> <game>.exe
-        └──► --target miyoo ──► zig cc (arm-linux-musleabi, arm926ej_s, soft-float) + SDL 1.2 -> <game>.elf
+        └──► --target miyoo ──► zig cc (Thumb-1 all.c + ARMv5TE -marm рантайм, arm926ej_s) + SDL 1.2 -> <game>.elf
 ```
 
 ### Возможности рантайма
-- **Без JVM:** прямой нативный код ARMv5TE (`-marm`, `-O2`).
+- **Без JVM:** компиляция TeaVM C99 (`all.c`) в компактный 16-битный **Thumb-1** (`thumb-linux-musleabi` с `-m`, `teavm_sparse_callsites[]`, вырезанием мёртвых call-site и `MADV_DONTNEED`) и линковка по EABI с 32-битным **ARMv5TE (`-marm`)** рантаймом 2D/3D, плюс встроенный zero-cost профилировщик **`MIDP_PROFILE=1`**.
 - **Софтверный 3D-растеризатор (`libmidp_3d.a`):** субпиксельные координаты `Q28.4`, трансформации в `Q16.16`, Z-буфер, аппроксимация `1/w` через `CLZ`, вершинный кэш, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
 - **3D и вендорные API:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный загрузчик `.m3g` (`Loader` с zlib), `Camera`, `Fog`, ключевая анимация.
@@ -45,7 +45,8 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | :--- | :--- | :--- | :--- | :--- |
 | **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, фан HD-мод) | 320×240 | **31–33 FPS в среднем на PocketGo v1** | Фанатский HD-мод (`ae-mods.ru`, **не** оригинальная версия; текстуры `512×512 RGBA`) с перспективной коррекцией 16/32px. Реальная консоль (`720 МГц`, `~6.7 МБ VmRSS`): `31–33 FPS` в среднем, `18–19 FPS` в тяжёлых сценах с домами и группой NPC у костра (`18–20 FPS` на `408 МГц`) |
 | **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS на PocketGo v1** | Замер на реальной консоли (`clock=702` в ярлыке `gmenu2x`); до оптимизаций было `28–33 FPS` |
-| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–29 FPS на PocketGo v1** | Замер на реальной консоли (`696 МГц`, `~18.5 МБ` системной RAM, `IMG ~4.5 МБ`, `JVM 3.1–4.5 МБ`); субпиксельный растеризатор `Q28.4`, `WRAP_CLAMP`, FPS-раскладка на `SELECT`-комбинациях ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), сохранение/загрузка миров через `RecordStore.listRecordStores()`, M3G `Background` image/crop и `Image2D.set`, фиксы TeaVM `TypeInferer` и 8-байтного выравнивания кучи ARM32 |
+| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–33 FPS на PocketGo v1** | Замер на реальной консоли (`696–720 МГц`, **`1270 КБ` ELF `-46.5%`**, `-64.8% RW_DATA`, `~19.6 МБ VmPeak`, `30–33 FPS` в лимите спавна / `25–29 FPS` на плотном рельефе, `0` потерь от Thumb-1); субпиксельный растеризатор `Q28.4`, `WRAP_CLAMP`, FPS-раскладка на `SELECT`-комбинациях ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), сохранение/загрузка миров через `RecordStore.listRecordStores()`, M3G `Background` image/crop и `Image2D.set`, фиксы TeaVM `TypeInferer` и 8-байтного выравнивания кучи ARM32 |
+| **Racing Time 2** | Порт с LG GD330 ARM → J2ME / M3G | 240×320 | **10.8 FPS пик / 3.1–4.7 FPS в городе на PocketGo v1** | Замер на реальной консоли (`720 МГц`): Thumb-1 `all.c`, `-m`, `teavm_sparse_callsites[]`, вырезание мёртвых call-site, `MADV_DONTNEED` и целочисленные Q16/Q32 пути M3G сжали ELF **`3200 → 1163 КБ` (`-63.7%`)** и `VmSwap` **`8.9 → 3.3 МБ`** с **`0` своп-фолтов** в гонке (вместо `6.7 FPS` пика и `0.1–0.4 FPS` в плотном городе/тоннеле); регистробезопасный `SimpleFileNameProvider` и реестр `Class.forName`/`newInstance` |
 | **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` сцен) | 320×240 | Проверено на host (`103–111 FPS`), ELF собран | Полный бинарный `.m3g` `Loader` + автосинтез заглушек вырезанных онлайн-классов |
 | **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` сцены) | 320×240 | Проверено на host (`~111 FPS`), ELF собран | Собирается с первой попытки без правок |
 | **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Проверено на host (`~32 FPS` лимит игры), ELF собран | Полная иерархия костей `.mbac` и таймеры `MidpTimer` |
@@ -66,9 +67,9 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | :---: | :---: | :---: |
 | ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) | ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
 
-| MeCraft (PocketGo v1) |
-| :---: |
-| ![MeCraft на PocketGo v1](docs/media/mecraft.png) |
+| MeCraft (PocketGo v1) | Racing Time 2 |
+| :---: | :---: |
+| ![MeCraft на PocketGo v1](docs/media/mecraft.png) | ![Racing Time 2](docs/media/racing_time_2.png) |
 
 ---
 
@@ -81,7 +82,7 @@ CLI написан на C# (.NET 9), пути к инструментам зад
 3. **Zig 0.13.0** (`zig.exe` используется как кросс-компилятор C/C++ и линкер `lld` без WSL/Docker) — путь `targets.*.cc` (по умолчанию: `../tools/zig-windows-x86_64-0.13.0/zig.exe`)
 4. **MiyooCFW Toolchain / Sysroot** (`SDL 1.2.15`, `uClibc`, `libgcc.a`) для `--target miyoo` — пути `targets.miyoo.sysroot` и `gccLibDir` (по умолчанию: `../toolchain/miyoo/`)
 
-> TeaVM `0.14.1` и патчи SPI (`CoroutineTransformation`, `TypeInferer` в `teavm-spi-fix.jar`) уже лежат в `toolchains/teavm/`.
+> TeaVM `0.14.1` и патчи SPI (`CoroutineTransformation`, `TypeInferer`, `SimpleFileNameProvider` в `teavm-spi-fix.jar`) уже лежат в `toolchains/teavm/`.
 
 ---
 
