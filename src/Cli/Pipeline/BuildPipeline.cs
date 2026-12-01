@@ -23,7 +23,8 @@ public static class BuildPipeline
         if (string.IsNullOrWhiteSpace(info.MidletClass))
             throw new InvalidOperationException("MIDlet-1 main class not found in MANIFEST.MF or .jad");
 
-        opts = ApplyQuirks(paths, info, opts);
+        Dictionary<string, int>? keyOverrides;
+        (opts, keyOverrides) = ApplyQuirks(paths, info, opts);
         string slug = ConfigTemplates.Slugify(info.MidletName);
 
         string shimsJar = EnsureMidpShims(paths, include3D: false);
@@ -44,7 +45,7 @@ public static class BuildPipeline
         string pakPath = Path.Combine(gameDir, "data.pak");
         int pakCount = PakBuilder.BuildFromJar(opts.JarPath, pakPath);
         PakBuilder.ExtractOrGenerateIcon(opts.JarPath, info.IconPath, Path.Combine(gameDir, "icon.png"));
-        File.WriteAllText(Path.Combine(gameDir, "game.cfg"), ConfigTemplates.GenerateGameCfg(opts), utf8NoBom);
+        File.WriteAllText(Path.Combine(gameDir, "game.cfg"), ConfigTemplates.GenerateGameCfg(opts, keyOverrides), utf8NoBom);
 
         // 2. Sanitize JAR in-memory (no .class extraction on Windows FS)
         string sanitizedJar = Path.Combine(workDir, "game_sanitized.jar");
@@ -115,8 +116,9 @@ public static class BuildPipeline
         return new BuildResult(outBin, gameDir, slug, info);
     }
 
-    private static BuildOptions ApplyQuirks(RepoPaths paths, JarInspectionResult info, BuildOptions opts)
+    private static (BuildOptions Options, Dictionary<string, int>? KeyOverrides) ApplyQuirks(RepoPaths paths, JarInspectionResult info, BuildOptions opts)
     {
+        Dictionary<string, int>? keyOverrides = null;
         var rules = paths.LoadQuirks();
         foreach (var r in rules)
         {
@@ -134,8 +136,13 @@ public static class BuildPipeline
                 opts = opts with { Softkeys = r.Softkeys };
             if (!opts.HeapExplicit && r.HeapMb.HasValue)
                 opts = opts with { HeapMb = r.HeapMb.Value };
+            if (r.Keys != null && r.Keys.Count > 0)
+            {
+                keyOverrides ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in r.Keys) keyOverrides[kv.Key] = kv.Value;
+            }
         }
-        return opts;
+        return (opts, keyOverrides);
     }
 
     public static bool TryParseResolution(string text, out int w, out int h)

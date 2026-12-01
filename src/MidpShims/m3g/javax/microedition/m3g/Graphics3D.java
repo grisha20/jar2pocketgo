@@ -328,6 +328,7 @@ public final class Graphics3D {
             if (b == CompositingMode.ALPHA_ADD) blendMode = 3;
             else if (b == CompositingMode.REPLACE) blendMode = 0;
         }
+        blendMode |= 0x300; /* WRAP_CLAMP S & T for 3D sprites */
 
         Native3DBridge.drawTriangles(
             Address.ofData(spriteModelQ16),
@@ -379,6 +380,7 @@ public final class Graphics3D {
 
         if (appearance != null) {
             Texture2D tex = appearance.getTexture(0);
+            int wrapFlags = 0;
             if (tex != null && tex.getImage() != null) {
                 texHandle = tex.getImage().internalHandle();
                 if (tex.getBlending() == Texture2D.FUNC_MODULATE) {
@@ -386,6 +388,8 @@ public final class Graphics3D {
                 } else if (tex.getBlending() == Texture2D.FUNC_ADD) {
                     blendMode = 3;
                 }
+                if (tex.getWrappingS() == Texture2D.WRAP_CLAMP) wrapFlags |= 0x100;
+                if (tex.getWrappingT() == Texture2D.WRAP_CLAMP) wrapFlags |= 0x200;
             }
             CompositingMode cm = appearance.getCompositingMode();
             if (cm != null) {
@@ -419,6 +423,7 @@ public final class Graphics3D {
                     }
                 }
             }
+            blendMode |= wrapFlags;
         }
 
         int[] uvQ16 = (texHandle != 0) ? vertices.flattenUvQ16(0) : null;

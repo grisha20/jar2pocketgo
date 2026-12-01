@@ -85,7 +85,27 @@
       "screen": "320x240",
       "scale": "fit",
       "softkeys": "nokia",
-      "heapMb": 6
+      "heapMb": 6,
+      "keys": {
+        "key_up": 50,
+        "key_down": 56,
+        "key_left": 52,
+        "key_right": 54,
+        "key_x": -1,
+        "key_b": -2,
+        "key_y": -3,
+        "key_a": -4,
+        "key_l1": 49,
+        "key_r1": 51,
+        "key_start": 53,
+        "sel_left": 55,
+        "sel_right": 57,
+        "sel_a": -5,
+        "sel_b": 48,
+        "sel_x": 42,
+        "sel_y": 35,
+        "sel_up": -6
+      }
     },
     {
       "name": "Siemens Softkeys",

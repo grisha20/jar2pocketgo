@@ -22,6 +22,7 @@ static int32_t g_q_head = 0;
 static int32_t g_q_tail = 0;
 
 static bool g_phys_held[MIDP_BTN_COUNT];
+static int32_t g_sel_active_code[MIDP_BTN_COUNT];
 static uint32_t g_gc_held_mask = 0;
 static uint32_t g_gc_latch_mask = 0;
 
@@ -68,7 +69,9 @@ static uint32_t action_bit_for_key(int32_t key_code) {
 static void recompute_gc_held(void) {
     uint32_t m = 0;
     for (int32_t i = 0; i < MIDP_BTN_COUNT; i++) {
-        if (g_phys_held[i] && g_kcfg.bindings[i] != 0) {
+        if (g_sel_active_code[i] != 0) {
+            m |= action_bit_for_key(g_sel_active_code[i]);
+        } else if (g_phys_held[i] && g_kcfg.bindings[i] != 0) {
             m |= action_bit_for_key(g_kcfg.bindings[i]);
         }
     }
@@ -82,6 +85,7 @@ static void recompute_gc_held(void) {
 void midp_input_init(MidpSoftkeyPreset preset) {
     memset(&g_kcfg, 0, sizeof(g_kcfg));
     memset(g_phys_held, 0, sizeof(g_phys_held));
+    memset(g_sel_active_code, 0, sizeof(g_sel_active_code));
     g_q_head = g_q_tail = 0;
     g_gc_held_mask = 0;
     g_gc_latch_mask = 0;
@@ -140,22 +144,31 @@ void midp_input_load_cfg(const char *cfg_path) {
             k[--klen] = '\0';
         }
         for (char *p = k; *p; p++) *p = (char)tolower((unsigned char)*p);
-        if (strncmp(k, "key_", 4) != 0) continue;
+        bool is_sel = (strncmp(k, "sel_", 4) == 0);
+        if (!is_sel && strncmp(k, "key_", 4) != 0) continue;
         int32_t code = atoi(v);
         if (code == 0) continue;
-        if (strcmp(k, "key_up") == 0) midp_input_set_binding(MIDP_BTN_UP, code);
-        else if (strcmp(k, "key_down") == 0) midp_input_set_binding(MIDP_BTN_DOWN, code);
-        else if (strcmp(k, "key_left") == 0) midp_input_set_binding(MIDP_BTN_LEFT, code);
-        else if (strcmp(k, "key_right") == 0) midp_input_set_binding(MIDP_BTN_RIGHT, code);
-        else if (strcmp(k, "key_a") == 0) midp_input_set_binding(MIDP_BTN_A, code);
-        else if (strcmp(k, "key_b") == 0) midp_input_set_binding(MIDP_BTN_B, code);
-        else if (strcmp(k, "key_x") == 0) midp_input_set_binding(MIDP_BTN_X, code);
-        else if (strcmp(k, "key_y") == 0) midp_input_set_binding(MIDP_BTN_Y, code);
-        else if (strcmp(k, "key_l1") == 0) midp_input_set_binding(MIDP_BTN_L1, code);
-        else if (strcmp(k, "key_r1") == 0) midp_input_set_binding(MIDP_BTN_R1, code);
-        else if (strcmp(k, "key_l2") == 0) midp_input_set_binding(MIDP_BTN_L2, code);
-        else if (strcmp(k, "key_r2") == 0) midp_input_set_binding(MIDP_BTN_R2, code);
-        else if (strcmp(k, "key_start") == 0) midp_input_set_binding(MIDP_BTN_START, code);
+
+        static const struct { const char *name; MidpPhysicalButton btn; } btn_tbl[] = {
+            { "up", MIDP_BTN_UP }, { "down", MIDP_BTN_DOWN },
+            { "left", MIDP_BTN_LEFT }, { "right", MIDP_BTN_RIGHT },
+            { "a", MIDP_BTN_A }, { "b", MIDP_BTN_B },
+            { "x", MIDP_BTN_X }, { "y", MIDP_BTN_Y },
+            { "l1", MIDP_BTN_L1 }, { "r1", MIDP_BTN_R1 },
+            { "l2", MIDP_BTN_L2 }, { "r2", MIDP_BTN_R2 },
+            { "start", MIDP_BTN_START }
+        };
+        const char *suffix = k + 4;
+        for (size_t i = 0; i < sizeof(btn_tbl) / sizeof(btn_tbl[0]); i++) {
+            if (strcmp(suffix, btn_tbl[i].name) == 0) {
+                if (is_sel) {
+                    g_kcfg.sel_bindings[btn_tbl[i].btn] = code;
+                } else {
+                    midp_input_set_binding(btn_tbl[i].btn, code);
+                }
+                break;
+            }
+        }
     }
     fclose(f);
 }
@@ -276,7 +289,16 @@ void midp_input_on_physical_button(MidpPhysicalButton btn, bool pressed, bool ro
         return;
     }
 
-    if (g_select_held && pressed) {
+    MidpPhysicalButton mapped_btn = apply_dpad_rotation(btn, rotate90_active);
+
+    if (!pressed && g_sel_active_code[btn] != 0) {
+        push_key_event(g_sel_active_code[btn], false);
+        g_sel_active_code[btn] = 0;
+        recompute_gc_held();
+        return;
+    }
+
+    if (g_select_held && pressed && !g_overlay_open) {
         if (btn == MIDP_BTN_START) {
             g_select_combo_used = true;
             midp_runtime_request_quit();
@@ -292,6 +314,13 @@ void midp_input_on_physical_button(MidpPhysicalButton btn, bool pressed, bool ro
             cycle_scale_mode(1);
             return;
         }
+        if (g_kcfg.sel_bindings[mapped_btn] != 0) {
+            g_select_combo_used = true;
+            g_sel_active_code[btn] = g_kcfg.sel_bindings[mapped_btn];
+            push_key_event(g_sel_active_code[btn], true);
+            recompute_gc_held();
+            return;
+        }
     }
 
     if (g_overlay_open) {
@@ -299,7 +328,6 @@ void midp_input_on_physical_button(MidpPhysicalButton btn, bool pressed, bool ro
         return;
     }
 
-    MidpPhysicalButton mapped_btn = apply_dpad_rotation(btn, rotate90_active);
     if (g_phys_held[mapped_btn] == pressed) return;
     g_phys_held[mapped_btn] = pressed;
 

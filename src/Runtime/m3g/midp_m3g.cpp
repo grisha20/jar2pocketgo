@@ -84,7 +84,7 @@ struct ScreenVert {
     int64_t w;          /* positive clip-space W (>= w_near) */
     int64_t uq, vq;     /* perspective-weighted U*q>>8, V*q>>8 (filled per triangle) */
     int32_t q24;        /* normalized 1/W in Q24 (256..16777216) */
-    int32_t sx, sy;     /* integer screen coords */
+    int32_t sx_q4, sy_q4; /* Q28.4 subpixel screen coords (16 units = 1 px) */
     int32_t z16;        /* clamped 16..65519 depth */
     int32_t u_q16;
     int32_t v_q16;
@@ -96,7 +96,7 @@ struct EdgeDDA {
     int64_t uq, duq;
     int64_t vq, dvq;
     int32_t q24, dq24;
-    int32_t x, dx;      /* Q16.16 */
+    int64_t x, dx;      /* Q47.16 */
     int32_t z, dz;      /* Q16.8 */
     int32_t u, du;      /* Q16.16 */
     int32_t v, dv;      /* Q16.16 */
@@ -180,31 +180,42 @@ inline uint16_t scale_rgb565_a8(uint16_t c, uint8_t a) {
     return static_cast<uint16_t>(((rb >> 5) & 0xF800u) | g | (rb & 0x001Fu));
 }
 
+inline int32_t ceil_pixel_center_q4(int32_t v_q4) {
+    int32_t s = v_q4 + 7;
+    return (s >= 0) ? (s >> 4) : -(((-s) + 15) >> 4);
+}
+
+inline int32_t ceil_pixel_center_q16(int64_t x_q16) {
+    int64_t s = x_q16 + 32767LL;
+    return static_cast<int32_t>((s >= 0) ? (s >> 16) : -(((-s) + 65535LL) >> 16));
+}
+
 inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
-                      int32_t dy, bool has_tex, bool persp, bool need_rgb) {
-    uint32_t inv = (dy < RCP_LUT_SIZE) ? g_rcp_q20[dy] : 0u;
-    e.x = a.sx << 16;
-    e.z = a.z16 << 8;
-    if (dy < RCP_LUT_SIZE) {
-        e.dx = static_cast<int32_t>((static_cast<int64_t>(b.sx - a.sx) * static_cast<int64_t>(inv)) >> 4);
-        e.dz = mul_rcp20(static_cast<int64_t>(b.z16 - a.z16) << 8, inv);
+                      int32_t dy_q4, int32_t y_first, bool has_tex, bool persp, bool need_rgb) {
+    uint32_t inv = (dy_q4 < RCP_LUT_SIZE) ? g_rcp_q20[dy_q4] : 0u;
+    if (dy_q4 < RCP_LUT_SIZE) {
+        e.dx = (static_cast<int64_t>(b.sx_q4 - a.sx_q4) * static_cast<int64_t>(inv)) >> 4;
+        e.dz = static_cast<int32_t>((static_cast<int64_t>(b.z16 - a.z16) * static_cast<int64_t>(inv)) >> 8);
     } else {
-        e.dx = static_cast<int32_t>((static_cast<int64_t>(b.sx - a.sx) << 16) / dy);
-        e.dz = static_cast<int32_t>((static_cast<int64_t>(b.z16 - a.z16) << 8) / dy);
+        e.dx = (static_cast<int64_t>(b.sx_q4 - a.sx_q4) << 16) / dy_q4;
+        e.dz = static_cast<int32_t>((static_cast<int64_t>(b.z16 - a.z16) << 12) / dy_q4);
     }
+    int64_t pre_q4 = (static_cast<int64_t>(y_first) << 4) + 8LL - static_cast<int64_t>(a.sy_q4);
+    e.x = (static_cast<int64_t>(a.sx_q4) << 12) + ((e.dx * pre_q4) >> 4);
+    e.z = (a.z16 << 8) + static_cast<int32_t>((static_cast<int64_t>(e.dz) * pre_q4) >> 4);
     if (persp) {
-        e.uq = a.uq;
-        e.vq = a.vq;
-        e.q24 = a.q24;
-        e.duq = div_step64_q20(b.uq - a.uq, dy, inv);
-        e.dvq = div_step64_q20(b.vq - a.vq, dy, inv);
-        e.dq24 = div_step_q20(static_cast<int64_t>(b.q24) - static_cast<int64_t>(a.q24), dy, inv);
+        e.duq = div_step64_q20((b.uq - a.uq) << 4, dy_q4, inv);
+        e.dvq = div_step64_q20((b.vq - a.vq) << 4, dy_q4, inv);
+        e.dq24 = div_step_q20((static_cast<int64_t>(b.q24) - static_cast<int64_t>(a.q24)) << 4, dy_q4, inv);
+        e.uq = a.uq + ((e.duq * pre_q4) >> 4);
+        e.vq = a.vq + ((e.dvq * pre_q4) >> 4);
+        e.q24 = a.q24 + static_cast<int32_t>((static_cast<int64_t>(e.dq24) * pre_q4) >> 4);
         e.u = e.v = e.du = e.dv = 0;
     } else if (has_tex) {
-        e.u = a.u_q16;
-        e.v = a.v_q16;
-        e.du = div_step_q20(static_cast<int64_t>(b.u_q16) - static_cast<int64_t>(a.u_q16), dy, inv);
-        e.dv = div_step_q20(static_cast<int64_t>(b.v_q16) - static_cast<int64_t>(a.v_q16), dy, inv);
+        e.du = div_step_q20((static_cast<int64_t>(b.u_q16) - static_cast<int64_t>(a.u_q16)) << 4, dy_q4, inv);
+        e.dv = div_step_q20((static_cast<int64_t>(b.v_q16) - static_cast<int64_t>(a.v_q16)) << 4, dy_q4, inv);
+        e.u = a.u_q16 + static_cast<int32_t>((static_cast<int64_t>(e.du) * pre_q4) >> 4);
+        e.v = a.v_q16 + static_cast<int32_t>((static_cast<int64_t>(e.dv) * pre_q4) >> 4);
         e.uq = e.vq = e.duq = e.dvq = 0;
         e.q24 = e.dq24 = 0;
     } else {
@@ -213,18 +224,18 @@ inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
         e.q24 = e.dq24 = 0;
     }
     if (need_rgb) {
-        e.r = static_cast<int32_t>(a.r) << 16;
-        e.g = static_cast<int32_t>(a.g) << 16;
-        e.b = static_cast<int32_t>(a.b) << 16;
-        if (dy < RCP_LUT_SIZE) {
-            e.dr = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.r) - a.r) * static_cast<int64_t>(inv)) >> 4);
-            e.dg = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.g) - a.g) * static_cast<int64_t>(inv)) >> 4);
-            e.db = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.b) - a.b) * static_cast<int64_t>(inv)) >> 4);
+        if (dy_q4 < RCP_LUT_SIZE) {
+            e.dr = static_cast<int32_t>(static_cast<int64_t>(static_cast<int32_t>(b.r) - a.r) * static_cast<int64_t>(inv));
+            e.dg = static_cast<int32_t>(static_cast<int64_t>(static_cast<int32_t>(b.g) - a.g) * static_cast<int64_t>(inv));
+            e.db = static_cast<int32_t>(static_cast<int64_t>(static_cast<int32_t>(b.b) - a.b) * static_cast<int64_t>(inv));
         } else {
-            e.dr = (static_cast<int32_t>(b.r) - a.r) * Q16_ONE / dy;
-            e.dg = (static_cast<int32_t>(b.g) - a.g) * Q16_ONE / dy;
-            e.db = (static_cast<int32_t>(b.b) - a.b) * Q16_ONE / dy;
+            e.dr = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.r) - a.r) << 20) / dy_q4);
+            e.dg = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.g) - a.g) << 20) / dy_q4);
+            e.db = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.b) - a.b) << 20) / dy_q4);
         }
+        e.r = (static_cast<int32_t>(a.r) << 16) + static_cast<int32_t>((static_cast<int64_t>(e.dr) * pre_q4) >> 4);
+        e.g = (static_cast<int32_t>(a.g) << 16) + static_cast<int32_t>((static_cast<int64_t>(e.dg) * pre_q4) >> 4);
+        e.b = (static_cast<int32_t>(a.b) << 16) + static_cast<int32_t>((static_cast<int64_t>(e.db) * pre_q4) >> 4);
     } else {
         e.r = e.g = e.b = 255 << 16;
         e.dr = e.dg = e.db = 0;
@@ -288,8 +299,9 @@ struct RasterParams {
     bool need_rgb;
     bool z_test;
     bool z_write;
-    bool inclusive_right;
-    int32_t fast_path; /* 0=general, 1=pot_opaque_zrw, 2=pot_alpha_zrw, 3=pot_noz, 4=pot_opaque_zro */
+    bool clamp_s;
+    bool clamp_t;
+    int32_t fast_path; /* 0=general, 1..7=PoT repeat, 8=PoT clamp opaque ZRW, 9=PoT clamp alpha ZRW */
 };
 
 inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
@@ -532,6 +544,175 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
         return;
     }
 
+    if (rp.fast_path == 8 && zb_row) {
+        /* PoT opaque texture with WRAP_CLAMP, Z-test + Z-write (e.g. MenuPanorama skybox) */
+        const uint16_t *tex_px = rp.tex_px;
+        const uint32_t w_mask = rp.w_mask;
+        const uint32_t h_mask = rp.h_mask;
+        const int32_t w_shift = rp.w_shift;
+        const bool clamp_s = rp.clamp_s;
+        const bool clamp_t = rp.clamp_t;
+        uint16_t *fp = fb_row + x_start;
+        uint16_t *zp = zb_row + x_start;
+        if (cur_z < 0) cur_z = 0;
+        while (count--) {
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+            if (zval <= *zp) {
+                int32_t tx = cur_u >> 16;
+                int32_t ty = cur_v >> 16;
+                if (clamp_s) {
+                    if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+                } else {
+                    tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+                }
+                if (clamp_t) {
+                    if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+                } else {
+                    ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+                }
+                *fp = tex_px[(static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx)];
+                *zp = zval;
+            }
+            fp++; zp++;
+            cur_z += dz; cur_u += du; cur_v += dv;
+        }
+        return;
+    }
+
+    if (rp.fast_path == 9 && zb_row) {
+        /* PoT clamped/mixed alpha texture (cutout + soft alpha), Z-test + Z-write, optional MODULATE/VColor */
+        const uint16_t *tex_px = rp.tex_px;
+        const uint8_t *tex_alpha = rp.tex_alpha;
+        const uint32_t w_mask = rp.w_mask;
+        const uint32_t h_mask = rp.h_mask;
+        const int32_t w_shift = rp.w_shift;
+        const bool clamp_s = rp.clamp_s;
+        const bool clamp_t = rp.clamp_t;
+        uint16_t *fp = fb_row + x_start;
+        uint16_t *zp = zb_row + x_start;
+        if (flat_rgb) {
+            uint32_t cr = static_cast<uint32_t>(cur_r < 0 ? 0 : (cur_r > 65280 ? 255 : (cur_r >> 8)));
+            uint32_t cg = static_cast<uint32_t>(cur_g < 0 ? 0 : (cur_g > 65280 ? 255 : (cur_g >> 8)));
+            uint32_t cb = static_cast<uint32_t>(cur_b < 0 ? 0 : (cur_b > 65280 ? 255 : (cur_b >> 8)));
+            if ((cr & cg & cb) >= 255u) {
+                while (count--) {
+                    int32_t zi = cur_z >> 8;
+                    if (zi < 0) zi = 0;
+                    uint16_t zval = static_cast<uint16_t>(zi);
+                    if (zval <= *zp) {
+                        int32_t tx = cur_u >> 16;
+                        int32_t ty = cur_v >> 16;
+                        if (clamp_s) {
+                            if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+                        } else {
+                            tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+                        }
+                        if (clamp_t) {
+                            if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+                        } else {
+                            ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+                        }
+                        uint32_t ti = (static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx);
+                        uint8_t a = tex_alpha[ti];
+                        if (a >= 252u) {
+                            *fp = tex_px[ti];
+                            *zp = zval;
+                        } else if (a > 0u) {
+                            *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+                            if (a >= 128u) *zp = zval;
+                        }
+                    }
+                    fp++; zp++;
+                    cur_z += dz; cur_u += du; cur_v += dv;
+                }
+            } else {
+                while (count--) {
+                    int32_t zi = cur_z >> 8;
+                    if (zi < 0) zi = 0;
+                    uint16_t zval = static_cast<uint16_t>(zi);
+                    if (zval <= *zp) {
+                        int32_t tx = cur_u >> 16;
+                        int32_t ty = cur_v >> 16;
+                        if (clamp_s) {
+                            if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+                        } else {
+                            tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+                        }
+                        if (clamp_t) {
+                            if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+                        } else {
+                            ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+                        }
+                        uint32_t ti = (static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx);
+                        uint8_t a = tex_alpha[ti];
+                        if (a > 0u) {
+                            uint16_t tc = tex_px[ti];
+                            uint32_t r = (((tc >> 11) & 0x1Fu) * cr) >> 8;
+                            uint32_t g = (((tc >> 5) & 0x3Fu) * cg) >> 8;
+                            uint32_t b = ((tc & 0x1Fu) * cb) >> 8;
+                            uint16_t color = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                            if (a >= 252u) {
+                                *fp = color;
+                                *zp = zval;
+                            } else {
+                                *fp = blend_rgb565_a8(color, *fp, a);
+                                if (a >= 128u) *zp = zval;
+                            }
+                        }
+                    }
+                    fp++; zp++;
+                    cur_z += dz; cur_u += du; cur_v += dv;
+                }
+            }
+            return;
+        }
+        while (count--) {
+            int32_t zi = cur_z >> 8;
+            if (zi < 0) zi = 0;
+            uint16_t zval = static_cast<uint16_t>(zi);
+            if (zval <= *zp) {
+                int32_t tx = cur_u >> 16;
+                int32_t ty = cur_v >> 16;
+                if (clamp_s) {
+                    if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+                } else {
+                    tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+                }
+                if (clamp_t) {
+                    if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+                } else {
+                    ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+                }
+                uint32_t ti = (static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx);
+                uint8_t a = tex_alpha[ti];
+                if (a > 0u) {
+                    uint16_t tc = tex_px[ti];
+                    uint32_t cr = static_cast<uint32_t>(cur_r >> 8);
+                    if (cr > 255u) cr = (cur_r < 0) ? 0u : 255u;
+                    uint32_t cg = static_cast<uint32_t>(cur_g >> 8);
+                    if (cg > 255u) cg = (cur_g < 0) ? 0u : 255u;
+                    uint32_t cb = static_cast<uint32_t>(cur_b >> 8);
+                    if (cb > 255u) cb = (cur_b < 0) ? 0u : 255u;
+                    uint32_t r = (((tc >> 11) & 0x1Fu) * cr) >> 8;
+                    uint32_t g = (((tc >> 5) & 0x3Fu) * cg) >> 8;
+                    uint32_t b = ((tc & 0x1Fu) * cb) >> 8;
+                    uint16_t color = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                    if (a >= 252u) {
+                        *fp = color;
+                        *zp = zval;
+                    } else {
+                        *fp = blend_rgb565_a8(color, *fp, a);
+                        if (a >= 128u) *zp = zval;
+                    }
+                }
+            }
+            fp++; zp++;
+            cur_z += dz; cur_u += du; cur_v += dv;
+            cur_r += dr; cur_g += dg; cur_b += db;
+        }
+        return;
+    }
+
     int32_t x_end = x_start + count - 1;
     for (int32_t x = x_start; x <= x_end; x++) {
         int32_t zi = cur_z >> 8;
@@ -542,14 +723,36 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
             if (rp.has_tex) {
                 size_t ti;
                 if (rp.tex_pot) {
-                    uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & rp.w_mask;
-                    uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & rp.h_mask;
+                    int32_t tx = cur_u >> 16;
+                    int32_t ty = cur_v >> 16;
+                    if (rp.clamp_s) {
+                        if (static_cast<uint32_t>(tx) > rp.w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(rp.w_mask);
+                    } else {
+                        tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & rp.w_mask);
+                    }
+                    if (rp.clamp_t) {
+                        if (static_cast<uint32_t>(ty) > rp.h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(rp.h_mask);
+                    } else {
+                        ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & rp.h_mask);
+                    }
                     ti = (static_cast<size_t>(ty) << rp.w_shift) | static_cast<size_t>(tx);
                 } else {
-                    int32_t tx = (cur_u >> 16) % rp.tex_w;
-                    int32_t ty = (cur_v >> 16) % rp.tex_h;
-                    if (tx < 0) tx += rp.tex_w;
-                    if (ty < 0) ty += rp.tex_h;
+                    int32_t tx = cur_u >> 16;
+                    int32_t ty = cur_v >> 16;
+                    if (rp.clamp_s) {
+                        if (tx < 0) tx = 0;
+                        else if (tx >= rp.tex_w) tx = rp.tex_w - 1;
+                    } else {
+                        tx %= rp.tex_w;
+                        if (tx < 0) tx += rp.tex_w;
+                    }
+                    if (rp.clamp_t) {
+                        if (ty < 0) ty = 0;
+                        else if (ty >= rp.tex_h) ty = rp.tex_h - 1;
+                    } else {
+                        ty %= rp.tex_h;
+                        if (ty < 0) ty += rp.tex_h;
+                    }
                     ti = static_cast<size_t>(ty) * static_cast<size_t>(rp.tex_w) + static_cast<size_t>(tx);
                 }
                 if (rp.tex_alpha) {
@@ -630,59 +833,83 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
 }
 
 inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, const EdgeDDA &ea, const EdgeDDA &eb) {
-    int32_t lx = ea.x >> 16;
-    int32_t rx = eb.x >> 16;
     const EdgeDDA *L = &ea;
     const EdgeDDA *R = &eb;
-    if (lx > rx) {
-        int32_t tx = lx; lx = rx; rx = tx;
+    if (L->x > R->x) {
         L = &eb;
         R = &ea;
     }
-    int32_t span = rx - lx;
-    if (span <= 0) return;
-
-    int32_t x_start = lx < rp.cx0 ? rp.cx0 : lx;
-    int32_t x_end = rp.inclusive_right
-        ? (rx >= rp.cx1 ? rp.cx1 - 1 : rx)
-        : ((rx > rp.cx1 ? rp.cx1 : rx) - 1);
+    int32_t x_start = ceil_pixel_center_q16(L->x);
+    int32_t x_end = ceil_pixel_center_q16(R->x) - 1;
+    if (x_start < rp.cx0) x_start = rp.cx0;
+    if (x_end >= rp.cx1) x_end = rp.cx1 - 1;
     if (x_start > x_end) return;
 
-    int32_t pre = x_start - lx;
-    uint32_t inv_s = (span < RCP_LUT_SIZE) ? g_rcp_q20[span] : 0u;
-
+    int32_t rem = x_end - x_start + 1;
     uint16_t *fb_row = rp.dst->rgb565 + static_cast<size_t>(y) * static_cast<size_t>(rp.dst->width);
     uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
 
-    int32_t dz = (rp.fast_path == 3) ? 0 : div_step_q20(static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z), span, inv_s);
-    int32_t cur_z = L->z + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(pre) * dz) : 0);
+    int64_t span_q16 = R->x - L->x;
+    int32_t span_q4 = (span_q16 >= 4096LL) ? static_cast<int32_t>((span_q16 + 2048LL) >> 12) : 0;
+
+    if (rem == 1 || span_q4 <= 0) {
+        int32_t cur_z = L->z;
+        int32_t cur_r = rp.need_rgb ? (L->r >> 8) : 65280;
+        int32_t cur_g = rp.need_rgb ? (L->g >> 8) : 65280;
+        int32_t cur_b = rp.need_rgb ? (L->b >> 8) : 65280;
+        int32_t cur_u = 0;
+        int32_t cur_v = 0;
+        if (rp.has_tex) {
+            if (persp_shift != 0) {
+                eval_persp_uv(L->uq, L->vq, L->q24, cur_u, cur_v);
+            } else {
+                cur_u = L->u;
+                cur_v = L->v;
+            }
+        }
+        draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, cur_z, 0, cur_u, 0, cur_v, 0,
+                          true, cur_r, 0, cur_g, 0, cur_b, 0);
+        return;
+    }
+
+    uint32_t inv_s = (span_q4 < RCP_LUT_SIZE) ? g_rcp_q20[span_q4] : 0u;
+    int64_t pre_x_q4 = (((static_cast<int64_t>(x_start) << 16) + 32768LL) - L->x) >> 12;
+    if (pre_x_q4 < 0) pre_x_q4 = 0;
+
+    int32_t dz = (rp.fast_path == 3) ? 0 : div_step_q20((static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z)) << 4, span_q4, inv_s);
+    int32_t cur_z = L->z + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dz) * pre_x_q4) >> 4) : 0);
 
     bool flat_rgb = !rp.need_rgb || (L->r == R->r && L->g == R->g && L->b == R->b);
-    int32_t dr = flat_rgb ? 0 : div_step_q20((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8, span, inv_s);
-    int32_t dg = flat_rgb ? 0 : div_step_q20((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8, span, inv_s);
-    int32_t db = flat_rgb ? 0 : div_step_q20((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8, span, inv_s);
-    int32_t cur_r = rp.need_rgb ? ((L->r >> 8) + pre * dr) : 65280;
-    int32_t cur_g = rp.need_rgb ? ((L->g >> 8) + pre * dg) : 65280;
-    int32_t cur_b = rp.need_rgb ? ((L->b >> 8) + pre * db) : 65280;
+    int32_t dr = flat_rgb ? 0 : div_step_q20(((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8) << 4, span_q4, inv_s);
+    int32_t dg = flat_rgb ? 0 : div_step_q20(((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8) << 4, span_q4, inv_s);
+    int32_t db = flat_rgb ? 0 : div_step_q20(((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8) << 4, span_q4, inv_s);
+    int32_t cur_r = rp.need_rgb ? ((L->r >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dr) * pre_x_q4) >> 4) : 0)) : 65280;
+    int32_t cur_g = rp.need_rgb ? ((L->g >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dg) * pre_x_q4) >> 4) : 0)) : 65280;
+    int32_t cur_b = rp.need_rgb ? ((L->b >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(db) * pre_x_q4) >> 4) : 0)) : 65280;
 
-    int32_t rem = x_end - x_start + 1;
     if (persp_shift == 0) {
-        int32_t du = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u), span, inv_s) : 0;
-        int32_t dv = rp.has_tex ? div_step_q20(static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v), span, inv_s) : 0;
-        int32_t cur_u = rp.has_tex ? (L->u + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(pre) * du) : 0)) : 0;
-        int32_t cur_v = rp.has_tex ? (L->v + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(pre) * dv) : 0)) : 0;
+        int32_t du = 0;
+        int32_t dv = 0;
+        int32_t cur_u = 0;
+        int32_t cur_v = 0;
+        if (rp.has_tex) {
+            du = div_step_q20((static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u)) << 4, span_q4, inv_s);
+            dv = div_step_q20((static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v)) << 4, span_q4, inv_s);
+            cur_u = L->u + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(du) * pre_x_q4) >> 4) : 0);
+            cur_v = L->v + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dv) * pre_x_q4) >> 4) : 0);
+        }
         draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, cur_z, dz, cur_u, du, cur_v, dv,
                           flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
         return;
     }
 
     /* Quake-style 16/32-pixel perspective-correct subspans (division-free via CLZ + Newton-Raphson) */
-    int64_t duq = div_step64_q20(R->uq - L->uq, span, inv_s);
-    int64_t dvq = div_step64_q20(R->vq - L->vq, span, inv_s);
-    int32_t dq24 = div_step_q20(static_cast<int64_t>(R->q24) - static_cast<int64_t>(L->q24), span, inv_s);
-    int64_t cur_uq = L->uq + (pre > 0 ? duq * pre : 0);
-    int64_t cur_vq = L->vq + (pre > 0 ? dvq * pre : 0);
-    int32_t cur_q24 = L->q24 + (pre > 0 ? static_cast<int32_t>(static_cast<int64_t>(dq24) * pre) : 0);
+    int64_t duq = div_step64_q20((R->uq - L->uq) << 4, span_q4, inv_s);
+    int64_t dvq = div_step64_q20((R->vq - L->vq) << 4, span_q4, inv_s);
+    int32_t dq24 = div_step_q20((static_cast<int64_t>(R->q24) - static_cast<int64_t>(L->q24)) << 4, span_q4, inv_s);
+    int64_t cur_uq = L->uq + ((pre_x_q4 > 0) ? ((duq * pre_x_q4) >> 4) : 0);
+    int64_t cur_vq = L->vq + ((pre_x_q4 > 0) ? ((dvq * pre_x_q4) >> 4) : 0);
+    int32_t cur_q24 = L->q24 + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dq24) * pre_x_q4) >> 4) : 0);
 
     int32_t u0, v0;
     eval_persp_uv(cur_uq, cur_vq, cur_q24, u0, v0);
@@ -748,15 +975,19 @@ inline int32_t calc_norm_q(int64_t w, int shift, int lshift) {
 
 void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
                      ScreenVert v0, ScreenVert v1, ScreenVert v2) {
-    if (v0.sy > v1.sy) { ScreenVert t = v0; v0 = v1; v1 = t; }
-    if (v1.sy > v2.sy) { ScreenVert t = v1; v1 = v2; v2 = t; }
-    if (v0.sy > v1.sy) { ScreenVert t = v0; v0 = v1; v1 = t; }
+    if (v0.sy_q4 > v1.sy_q4) { ScreenVert t = v0; v0 = v1; v1 = t; }
+    if (v1.sy_q4 > v2.sy_q4) { ScreenVert t = v1; v1 = v2; v2 = t; }
+    if (v0.sy_q4 > v1.sy_q4) { ScreenVert t = v0; v0 = v1; v1 = t; }
 
-    int32_t total_h = v2.sy - v0.sy;
-    if (total_h <= 0) return;
+    int32_t total_h_q4 = v2.sy_q4 - v0.sy_q4;
+    if (total_h_q4 <= 0) return;
 
-    int32_t y_start = v0.sy < cy0 ? cy0 : v0.sy;
-    int32_t y_end = v2.sy > cy1 ? cy1 : v2.sy;
+    int32_t y_top = ceil_pixel_center_q4(v0.sy_q4);
+    int32_t y_mid = ceil_pixel_center_q4(v1.sy_q4);
+    int32_t y_bot = ceil_pixel_center_q4(v2.sy_q4);
+
+    int32_t y_start = y_top < cy0 ? cy0 : y_top;
+    int32_t y_end = y_bot > cy1 ? cy1 : y_bot;
     if (y_start >= y_end) return;
 
     int64_t w_min = v0.w;
@@ -797,21 +1028,16 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
     }
 
     EdgeDDA long_edge;
-    edge_init(long_edge, v0, v2, total_h, rp.has_tex, persp, rp.need_rgb);
+    edge_init(long_edge, v0, v2, total_h_q4, y_start, rp.has_tex, persp, rp.need_rgb);
 
-    int32_t h1 = v1.sy - v0.sy;
-    int32_t h2 = v2.sy - v1.sy;
+    int32_t h1_q4 = v1.sy_q4 - v0.sy_q4;
+    int32_t h2_q4 = v2.sy_q4 - v1.sy_q4;
     bool ran_upper = false;
+    int32_t y_hi_end = y_mid < y_end ? y_mid : y_end;
 
-    if (h1 > 0 && y_start < v1.sy) {
-        int32_t y_hi_end = v1.sy < y_end ? v1.sy : y_end;
+    if (h1_q4 > 0 && y_start < y_hi_end) {
         EdgeDDA upper_edge;
-        edge_init(upper_edge, v0, v1, h1, rp.has_tex, persp, rp.need_rgb);
-        int32_t skip = y_start - v0.sy;
-        if (skip > 0) {
-            edge_advance(long_edge, skip, rp.has_tex, persp, rp.need_rgb);
-            edge_advance(upper_edge, skip, rp.has_tex, persp, rp.need_rgb);
-        }
+        edge_init(upper_edge, v0, v1, h1_q4, y_start, rp.has_tex, persp, rp.need_rgb);
         for (int32_t y = y_start; y < y_hi_end; y++) {
             raster_span(rp, y, persp_shift, long_edge, upper_edge);
             edge_step(long_edge, rp.has_tex, persp, rp.need_rgb);
@@ -820,14 +1046,14 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
         ran_upper = true;
     }
 
-    int32_t y_lo_start = ran_upper ? v1.sy : (y_start > v1.sy ? y_start : v1.sy);
-    if (h2 > 0 && y_lo_start < y_end) {
+    int32_t y_lo_start = (y_start > y_mid) ? y_start : y_mid;
+    if (h2_q4 > 0 && y_lo_start < y_end) {
         EdgeDDA lower_edge;
-        edge_init(lower_edge, v1, v2, h2, rp.has_tex, persp, rp.need_rgb);
-        if (!ran_upper) {
-            edge_advance(long_edge, y_lo_start - v0.sy, rp.has_tex, persp, rp.need_rgb);
+        edge_init(lower_edge, v1, v2, h2_q4, y_lo_start, rp.has_tex, persp, rp.need_rgb);
+        int32_t adv = y_lo_start - y_start;
+        if (!ran_upper && adv > 0) {
+            edge_advance(long_edge, adv, rp.has_tex, persp, rp.need_rgb);
         }
-        edge_advance(lower_edge, y_lo_start - v1.sy, rp.has_tex, persp, rp.need_rgb);
         for (int32_t y = y_lo_start; y < y_end; y++) {
             raster_span(rp, y, persp_shift, long_edge, lower_edge);
             edge_step(long_edge, rp.has_tex, persp, rp.need_rgb);
@@ -871,12 +1097,12 @@ inline void project_clip_to_screen(const TransformCtx &tc, Vec4 c, ScreenVert &s
     int64_t ndc_y = (c.y * static_cast<int64_t>(inv_w)) >> rshift;
     int64_t ndc_z = (c.z * static_cast<int64_t>(inv_w)) >> rshift;
 
-    int64_t sx64 = static_cast<int64_t>(tc.cx) + ((ndc_x * tc.half_w) >> 16);
-    int64_t sy64 = static_cast<int64_t>(tc.cy) - ((ndc_y * tc.half_h) >> 16);
-    if (sx64 < -16384) sx64 = -16384; else if (sx64 > 16384) sx64 = 16384;
-    if (sy64 < -16384) sy64 = -16384; else if (sy64 > 16384) sy64 = 16384;
-    sv.sx = static_cast<int32_t>(sx64);
-    sv.sy = static_cast<int32_t>(sy64);
+    int64_t sx_q4 = (static_cast<int64_t>(tc.cx) << 4) + ((ndc_x * tc.half_w + 2048LL) >> 12);
+    int64_t sy_q4 = (static_cast<int64_t>(tc.cy) << 4) - ((ndc_y * tc.half_h + 2048LL) >> 12);
+    if (sx_q4 < -262144LL) sx_q4 = -262144LL; else if (sx_q4 > 262144LL) sx_q4 = 262144LL;
+    if (sy_q4 < -262144LL) sy_q4 = -262144LL; else if (sy_q4 > 262144LL) sy_q4 = 262144LL;
+    sv.sx_q4 = static_cast<int32_t>(sx_q4);
+    sv.sy_q4 = static_cast<int32_t>(sy_q4);
 
     int64_t depth = (ndc_z + Q16_ONE) >> 1; /* 0..Q16_ONE */
     if (depth < 16) depth = 16;
@@ -943,7 +1169,7 @@ inline ScreenVert transform_vertex(const TransformCtx &tc, uint16_t vi) {
         sv.clipped = 1;
         sv.w = sv.uq = sv.vq = 0;
         sv.q24 = 0;
-        sv.sx = sv.sy = sv.z16 = sv.u_q16 = sv.v_q16 = 0;
+        sv.sx_q4 = sv.sy_q4 = sv.z16 = sv.u_q16 = sv.v_q16 = 0;
         sv.r = sv.g = sv.b = 255;
         return sv;
     }
@@ -955,21 +1181,21 @@ inline ScreenVert transform_vertex(const TransformCtx &tc, uint16_t vi) {
 inline void emit_screen_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
                                  int32_t cx0, int32_t cx1, int32_t cull_mode,
                                  const ScreenVert &v0, const ScreenVert &v1, const ScreenVert &v2) {
-    int64_t cross = static_cast<int64_t>(v1.sx - v0.sx) * (v2.sy - v0.sy) -
-                    static_cast<int64_t>(v1.sy - v0.sy) * (v2.sx - v0.sx);
+    int64_t cross = static_cast<int64_t>(v1.sx_q4 - v0.sx_q4) * (v2.sy_q4 - v0.sy_q4) -
+                    static_cast<int64_t>(v1.sy_q4 - v0.sy_q4) * (v2.sx_q4 - v0.sx_q4);
     if (cull_mode == MIDP_3D_CULL_BACK && cross >= 0) return;
     if (cull_mode == MIDP_3D_CULL_FRONT && cross <= 0) return;
     if (cross == 0) return;
 
-    int32_t min_x = v0.sx, max_x = v0.sx;
-    if (v1.sx < min_x) min_x = v1.sx; else if (v1.sx > max_x) max_x = v1.sx;
-    if (v2.sx < min_x) min_x = v2.sx; else if (v2.sx > max_x) max_x = v2.sx;
-    if (max_x < cx0 || min_x >= cx1) return;
+    int32_t min_x = v0.sx_q4, max_x = v0.sx_q4;
+    if (v1.sx_q4 < min_x) min_x = v1.sx_q4; else if (v1.sx_q4 > max_x) max_x = v1.sx_q4;
+    if (v2.sx_q4 < min_x) min_x = v2.sx_q4; else if (v2.sx_q4 > max_x) max_x = v2.sx_q4;
+    if (max_x < (cx0 << 4) || min_x >= (cx1 << 4)) return;
 
-    int32_t min_y = v0.sy, max_y = v0.sy;
-    if (v1.sy < min_y) min_y = v1.sy; else if (v1.sy > max_y) max_y = v1.sy;
-    if (v2.sy < min_y) min_y = v2.sy; else if (v2.sy > max_y) max_y = v2.sy;
-    if (max_y < cy0 || min_y >= cy1) return;
+    int32_t min_y = v0.sy_q4, max_y = v0.sy_q4;
+    if (v1.sy_q4 < min_y) min_y = v1.sy_q4; else if (v1.sy_q4 > max_y) max_y = v1.sy_q4;
+    if (v2.sy_q4 < min_y) min_y = v2.sy_q4; else if (v2.sy_q4 > max_y) max_y = v2.sy_q4;
+    if (max_y < (cy0 << 4) || min_y >= (cy1 << 4)) return;
 
     raster_triangle(rp, cy0, cy1, v0, v1, v2);
 }
@@ -1218,6 +1444,10 @@ void midp_3d_draw_triangles(
     if (rp.tex_pot) {
         while ((1 << rp.w_shift) < rp.tex_w) rp.w_shift++;
     }
+    rp.clamp_s = (blend_mode & 0x100) != 0;
+    rp.clamp_t = (blend_mode & 0x200) != 0;
+    blend_mode &= 0xFF;
+
     bool has_nonwhite_light = (g_ctx.lighting_enabled && norms_q14 != nullptr &&
                                (g_ctx.ambient_rgb != 0x00FFFFFFu || g_ctx.dir_rgb != 0u));
     /* If MODULATE is requested on a textured mesh whose vertex/light color is guaranteed pure white,
@@ -1231,27 +1461,34 @@ void midp_3d_draw_triangles(
                   (blend_mode == MIDP_3D_BLEND_ALPHA && (colors_argb != nullptr || has_nonwhite_light));
     rp.z_test = (z_test != 0);
     rp.z_write = (z_write != 0);
-    rp.inclusive_right = (blend_mode == MIDP_3D_BLEND_REPLACE || blend_mode == MIDP_3D_BLEND_MODULATE);
     const bool has_soft_alpha = rp.has_tex && rp.tex_alpha && (tex->alpha_mode == MIDP_ALPHA_8BIT);
     rp.fast_path = 0;
     if (rp.tex_pot &&
         blend_mode != MIDP_3D_BLEND_ADD &&
         blend_mode != MIDP_3D_BLEND_HALF &&
         blend_mode != MIDP_3D_BLEND_SUB) {
-        if (!rp.need_rgb) {
-            if (!rp.tex_alpha) {
-                if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
-                else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
-                else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
-            } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
-                if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
-                else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 6;
-            } else if (rp.z_test && rp.z_write && rp.zbuf) {
-                rp.fast_path = 2;
+        if (!rp.clamp_s && !rp.clamp_t) {
+            if (!rp.need_rgb) {
+                if (!rp.tex_alpha) {
+                    if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
+                    else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
+                    else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
+                } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
+                    if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
+                    else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 6;
+                } else if (rp.z_test && rp.z_write && rp.zbuf) {
+                    rp.fast_path = 2;
+                }
+            } else if (blend_mode == MIDP_3D_BLEND_MODULATE && !rp.tex_alpha &&
+                       rp.z_test && rp.z_write && rp.zbuf) {
+                rp.fast_path = 7;
             }
-        } else if (blend_mode == MIDP_3D_BLEND_MODULATE && !rp.tex_alpha &&
-                   rp.z_test && rp.z_write && rp.zbuf) {
-            rp.fast_path = 7;
+        } else if (rp.z_test && rp.z_write && rp.zbuf) {
+            if (!rp.need_rgb && !rp.tex_alpha) {
+                rp.fast_path = 8;
+            } else if (rp.tex_alpha && blend_mode == MIDP_3D_BLEND_ALPHA) {
+                rp.fast_path = 9;
+            }
         }
     }
 

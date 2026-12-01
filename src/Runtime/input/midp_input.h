@@ -91,6 +91,7 @@ typedef struct MidpKeyEvent {
 
 typedef struct MidpKeyConfig {
     int32_t bindings[MIDP_BTN_COUNT];
+    int32_t sel_bindings[MIDP_BTN_COUNT];
     MidpSoftkeyPreset softkey_preset;
 } MidpKeyConfig;
 
