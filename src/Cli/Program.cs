@@ -19,6 +19,7 @@ public static class Program
             var paths = RepoPaths.Discover();
             return args[0] switch
             {
+                "doctor"     => RunDoctor(paths),
                 "inspect"    => RunInspect(args),
                 "build"      => RunBuild(paths, args),
                 "test-suite" => RunTestSuite(paths, args),
@@ -45,6 +46,7 @@ public static class Program
             jar2pocketgo — J2ME (.jar/.jad) -> AOT ELF/EXE converter for PocketGo / MiyooCFW
 
             Usage:
+              jar2pocketgo doctor
               jar2pocketgo inspect <game.jar> [--jad <game.jad>]
               jar2pocketgo build <game.jar> -o <outDir> [options]
               jar2pocketgo test-suite [--target host|miyoo]
@@ -61,6 +63,31 @@ public static class Program
               --no-midi               Disable MIDI synth
               --debug-hud             Enable FPS/heap/native pool HUD
             """);
+    }
+
+    private static int RunDoctor(RepoPaths paths)
+    {
+        Console.WriteLine($"Project root: {paths.ProjectRoot}");
+        Console.WriteLine($"Local SDK:    {paths.SdkDir}");
+        Console.WriteLine();
+        var items = paths.CheckEnvironment();
+        foreach (var item in items)
+        {
+            string tag = item.Ok ? "[OK]     " : "[MISSING]";
+            Console.WriteLine($"  {tag} {item.Name,-16} {item.Detail}");
+        }
+        bool miyooReady = items.Where(i => i.RequiredForMiyoo).All(i => i.Ok);
+        bool hostReady = OperatingSystem.IsWindows() && items.Where(i => i.RequiredForHost).All(i => i.Ok);
+        Console.WriteLine();
+        Console.WriteLine($"Ready for --target miyoo: {(miyooReady ? "YES" : "NO")}");
+        Console.WriteLine($"Ready for --target host:  {(hostReady ? "YES" : (OperatingSystem.IsWindows() ? "NO" : "Windows only"))}");
+        if (!miyooReady)
+        {
+            string hint = OperatingSystem.IsWindows() ? "py scripts/setup_sdk.py" : "python3 scripts/setup_sdk.py";
+            Console.WriteLine($"Tip: run `{hint}` to auto-download missing SDK components.");
+            return 1;
+        }
+        return 0;
     }
 
     private static int RunInspect(string[] args)
@@ -158,6 +185,7 @@ public static class Program
         {
             if (args[i] == "--target") target = args[++i].ToLowerInvariant();
         }
+        paths.ValidateForTarget(target);
 
         string testsRoot = Path.Combine(paths.ProjectRoot, "tests", "synthetic-midlets");
         if (!Directory.Exists(testsRoot))
@@ -181,7 +209,7 @@ public static class Program
             Directory.CreateDirectory(clsDir);
 
             string cp = File.Exists(shims3DJar) ? $"{shimsJar}{Path.PathSeparator}{shims3DJar}" : shimsJar;
-            BuildPipeline.RunProcess("javac", new[]
+            BuildPipeline.RunProcess(paths.JavacExe, new[]
             {
                 "--release", "8", "-encoding", "UTF-8", "-Xlint:-options",
                 "-cp", cp, "-d", clsDir
@@ -201,7 +229,7 @@ public static class Program
 
             string manifestPath = Path.Combine(td, "MANIFEST.MF");
             string jarPath = Path.Combine(jarWork, $"{name}.jar");
-            BuildPipeline.RunProcess("jar", new[] { "cfm", jarPath, manifestPath, "-C", clsDir, "." }, paths.ProjectRoot);
+            BuildPipeline.RunProcess(paths.JarExe, new[] { "cfm", jarPath, manifestPath, "-C", clsDir, "." }, paths.ProjectRoot);
 
             string outDir = Path.Combine(paths.BuildDir, "test_out", $"{name}_{target}");
             var opts = new BuildOptions(

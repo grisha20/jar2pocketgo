@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "java": {
-    "jdkHome": "C:\\Program Files\\Java\\jdk-27.0.1.0.3",
+    "jdkHome": "",
     "targetRelease": 8,
     "teavmCliJar": "toolchains/teavm/teavm-cli.jar",
     "teavmRuntimeDir": "toolchains/teavm"

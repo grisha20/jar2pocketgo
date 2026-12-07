@@ -13,6 +13,7 @@ public static class BuildPipeline
 
     public static BuildResult Build(RepoPaths paths, BuildOptions opts)
     {
+        paths.ValidateForTarget(opts.Target);
         opts = opts with
         {
             JarPath = Path.GetFullPath(opts.JarPath),
@@ -62,7 +63,7 @@ public static class BuildPipeline
         string javacCp = shims3DJar != null
             ? $"{sanitizedJar}{Path.PathSeparator}{shimsJar}{Path.PathSeparator}{shims3DJar}"
             : $"{sanitizedJar}{Path.PathSeparator}{shimsJar}";
-        RunProcess("javac", new[]
+        RunProcess(paths.JavacExe, new[]
         {
             "--release", "8", "-encoding", "UTF-8", "-Xlint:-options",
             "-cp", javacCp, "-d", bootDir, bootJava
@@ -92,7 +93,7 @@ public static class BuildPipeline
             "-m",
             "BootstrapMain"
         });
-        RunProcess("java", teavmArgs, paths.ProjectRoot);
+        RunProcess(paths.JavaExe, teavmArgs, paths.ProjectRoot);
 
         PostProcessTeaVmC(cOutDir);
 
@@ -181,13 +182,13 @@ public static class BuildPipeline
         string argFile = Path.Combine(paths.BuildDir, include3D ? "shims3d_sources.rsp" : "shims_sources.rsp");
         File.WriteAllLines(argFile, javaFiles.Select(f => $"\"{f.Replace("\\", "\\\\")}\""));
 
-        RunProcess("javac", new[]
+        RunProcess(paths.JavacExe, new[]
         {
             "--release", "8", "-encoding", "UTF-8", "-Xlint:-options",
             "-cp", cp, "-d", clsDir, $"@{argFile}"
         }, paths.ProjectRoot);
 
-        RunProcess("jar", new[] { "cf", jarOut, "-C", clsDir, "." }, paths.ProjectRoot);
+        RunProcess(paths.JarExe, new[] { "cf", jarOut, "-C", clsDir, "." }, paths.ProjectRoot);
         return jarOut;
     }
 
@@ -364,7 +365,7 @@ public static class BuildPipeline
                 "-L", $"{sr}/usr/lib", "-L", $"{sr}/lib", "-L", gl,
                 "-lSDL", "-lpthread", "-lm", "-lc", "-lgcc",
                 $"{gl}/crtend.o", $"{sr}/usr/lib/crtn.o",
-                "-dynamic-linker", "/lib/ld-uClibc.so.0", "-s",
+                "-dynamic-linker", paths.DynamicLinker, "-s",
                 "-o", outElf.Replace('\\', '/')
             });
             RunProcess(paths.ZigExe, ldArgs, paths.ProjectRoot);

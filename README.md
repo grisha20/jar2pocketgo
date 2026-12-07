@@ -73,31 +73,44 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 ---
 
-## Requirements & Setup
+## Quick Start (Windows / Linux / macOS)
 
-The CLI is written in C# (.NET 9) and configured via [`toolchains/profiles.json`](toolchains/profiles.json):
+Requires **Python 3.8+**. Missing SDKs (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, `MiyooCFW` toolchain) are auto-detected (`PATH`, `/opt/miyoo`, `.sdk/`) or downloaded into `.sdk/` on first run:
 
-1. **.NET SDK 9.0** (`dotnet --version`)
-2. **Java JDK** (tested with JDK 27 targeting `--release 8`; set `java.jdkHome` in `toolchains/profiles.json`)
-3. **Zig 0.13.0** (`zig.exe` used as a drop-in C/C++ cross-compiler & `lld` linker, avoiding WSL/Docker) — path configured in `targets.*.cc` (default: `../tools/zig-windows-x86_64-0.13.0/zig.exe`)
-4. **MiyooCFW Toolchain / Sysroot** (`SDL 1.2.15`, `uClibc`, `libgcc.a`) for `--target miyoo` — path configured in `targets.miyoo.sysroot` and `gccLibDir` (default: `../toolchain/miyoo/`)
+- **GUI (`tkinter`, stdlib only):** run `jar2pocketgo-gui.bat` (Windows) or `./jar2pocketgo-gui.sh` (Linux/macOS).
+- **One-click CLI:** drag-and-drop a `.jar` onto `jar2pocketgo.bat`, or run:
+```bash
+# Windows:  .\jar2pocketgo.bat path\to\game.jar
+# Linux/macOS:
+./jar2pocketgo.sh path/to/game.jar
+```
+- **SDK check / pre-download:**
+```bash
+python3 scripts/setup_sdk.py --check          # or: dotnet run --project src/Cli -- doctor
+python3 scripts/setup_sdk.py                  # downloads missing SDKs into .sdk/ (add --miyoo-libc musl for musl)
+```
 
-> TeaVM `0.14.1` and the `CoroutineTransformation` / `TypeInferer` / `SimpleFileNameProvider` SPI patches (`teavm-spi-fix.jar`) are already bundled in `toolchains/teavm/`.
+Custom SDK paths can be set via `JAR2POCKETGO_JAVA_HOME` (`JAVA_HOME`), `JAR2POCKETGO_ZIG`, `JAR2POCKETGO_MIYOO_TOOLCHAIN`, `JAR2POCKETGO_SYSROOT`, `JAR2POCKETGO_GCC_LIB`, and `JAR2POCKETGO_DYNAMIC_LINKER`.
+
+> TeaVM `0.14.1` and the `CoroutineTransformation` / `TypeInferer` / `SimpleFileNameProvider` SPI patches (`teavm-spi-fix.jar`) are bundled in `toolchains/teavm/`.
 
 ---
 
-## Usage
+## CLI Usage
 
 Run from the repository root:
 
 ```powershell
+# 0. Verify detected SDK paths
+dotnet run --project src/Cli -- doctor
+
 # 1. Inspect a .jar (detects MIDlet class, screen size, required APIs, quirks)
 dotnet run --project src/Cli -- inspect path/to/game.jar
 
-# 2. Build for Windows (testing & debugging)
+# 2. Build for Windows (testing & debugging; Windows only)
 dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_host --target host --debug-hud
 
-# 3. Build for PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF)
+# 3. Build for PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF; works on Windows, Linux & macOS)
 dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_miyoo --target miyoo
 
 # 4. Run the built-in 7-MIDlet regression suite
@@ -123,7 +136,8 @@ Copy the generated `games/<slug>/` and `gmenu2x/sections/games/<slug>` folders o
 
 ## Repository Layout
 
-- [`src/Cli/`](src/Cli/) — .NET 9 build orchestrator (`JarInspector`, `JarSanitizer`, `PakBuilder`, `BootstrapCodegen`, `BuildPipeline`)
+- [`src/Cli/`](src/Cli/) — .NET 9 build orchestrator (`JarInspector`, `JarSanitizer`, `PakBuilder`, `BootstrapCodegen`, `BuildPipeline`, `doctor`)
+- [`scripts/`](scripts/) — Cross-platform stdlib Python tooling (`setup_sdk.py`, `build_game.py`, `jar2pocketgo_gui.py`) plus root `.bat`/`.sh` launchers
 - [`src/MidpShims/`](src/MidpShims/) — Java API shims (`cldc/`, `midp/`, `vendor/`, `m3g/`, `mascotcapsule/`)
 - [`src/Runtime/`](src/Runtime/) — C99/C++17 native runtime (`core/`, `gfx/`, `input/`, `storage/`, `audio/`, `platform/`, `m3g/`)
 - [`toolchains/`](toolchains/) — `profiles.json`, `quirks.json`, bundled TeaVM `0.14.1` JARs

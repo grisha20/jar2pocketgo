@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.3 — 2026-12-07
+
+### Cross-Platform SDK Auto-Setup, One-Click Build & `tkinter` GUI
+- Replaced hardcoded SDK paths in `RepoPaths` (`ToolchainProfile.cs`) with automatic discovery across environment variables (`JAR2POCKETGO_*`, `JAVA_HOME`, `ZIG_EXE`, `MIYOO_TOOLCHAIN`), `.sdk/`, `/opt/miyoo`, and `PATH`, supporting both `uClibc` (`/lib/ld-uClibc.so.0`) and `musl` (`/lib/ld-musl-arm.so.1`) MiyooCFW toolchains and arbitrary GCC versions.
+- Added `jar2pocketgo doctor` CLI command and upfront target validation (`ValidateForTarget`).
+- Added stdlib-only Python tooling in `scripts/`:
+  - `setup_sdk.py` — detects or downloads `.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, and the `MiyooCFW` toolchain into `.sdk/` (including automatic Windows symlink-stub repair for `ld.lld`).
+  - `build_game.py` — one-click wrapper that ensures SDKs and builds a `.jar` for `--target miyoo` or `host`.
+  - `jar2pocketgo_gui.py` — cross-platform `tkinter` desktop GUI with SDK status, JAR inspection, build options, and live log console.
+- Added root launchers (`jar2pocketgo.bat`, `jar2pocketgo.sh`, `jar2pocketgo-gui.bat`, `jar2pocketgo-gui.sh`).
+
 ## v0.2.2 — 2026-12-01
 
 ### ARM9 / MiyooCFW Memory, Codegen & `MIDP_PROFILE=1`

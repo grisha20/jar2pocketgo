@@ -1,6 +1,8 @@
 # Build outputs & local test artifacts
 build/
 release/
+.sdk/
+out/
 **/bin/
 **/obj/
 .vs/
@@ -20,3 +22,5 @@ imgui.ini
 nul
 *.log
 *.tmp
+__pycache__/
+*.pyc

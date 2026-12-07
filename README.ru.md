@@ -73,31 +73,44 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 ---
 
-## Требования и настройка
+## Быстрый старт (Windows / Linux / macOS)
 
-CLI написан на C# (.NET 9), пути к инструментам задаются в [`toolchains/profiles.json`](toolchains/profiles.json):
+Нужен **Python 3.8+**. Недостающие SDK (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, тулчейн `MiyooCFW`) подхватываются из системы (`PATH`, `/opt/miyoo`, `.sdk/`) или автоматически скачиваются в `.sdk/` при первом запуске:
 
-1. **.NET SDK 9.0** (`dotnet --version`)
-2. **Java JDK** (проверено на JDK 27 с таргетом `--release 8`; путь `java.jdkHome` в `toolchains/profiles.json`)
-3. **Zig 0.13.0** (`zig.exe` используется как кросс-компилятор C/C++ и линкер `lld` без WSL/Docker) — путь `targets.*.cc` (по умолчанию: `../tools/zig-windows-x86_64-0.13.0/zig.exe`)
-4. **MiyooCFW Toolchain / Sysroot** (`SDL 1.2.15`, `uClibc`, `libgcc.a`) для `--target miyoo` — пути `targets.miyoo.sysroot` и `gccLibDir` (по умолчанию: `../toolchain/miyoo/`)
+- **GUI (`tkinter`, без `pip`):** `jar2pocketgo-gui.bat` (Windows) или `./jar2pocketgo-gui.sh` (Linux/macOS).
+- **Сборка в один клик:** перетащите `.jar` на `jar2pocketgo.bat` или выполните:
+```bash
+# Windows:  .\jar2pocketgo.bat path\to\game.jar
+# Linux/macOS:
+./jar2pocketgo.sh path/to/game.jar
+```
+- **Проверка / установка SDK:**
+```bash
+python3 scripts/setup_sdk.py --check          # или: dotnet run --project src/Cli -- doctor
+python3 scripts/setup_sdk.py                  # скачает недостающее в .sdk/ (для musl: --miyoo-libc musl)
+```
 
-> TeaVM `0.14.1` и патчи SPI (`CoroutineTransformation`, `TypeInferer`, `SimpleFileNameProvider` в `teavm-spi-fix.jar`) уже лежат в `toolchains/teavm/`.
+Свои пути можно задать переменными `JAR2POCKETGO_JAVA_HOME` (`JAVA_HOME`), `JAR2POCKETGO_ZIG`, `JAR2POCKETGO_MIYOO_TOOLCHAIN`, `JAR2POCKETGO_SYSROOT`, `JAR2POCKETGO_GCC_LIB`, `JAR2POCKETGO_DYNAMIC_LINKER`.
+
+> TeaVM `0.14.1` и патчи SPI (`CoroutineTransformation`, `TypeInferer`, `SimpleFileNameProvider` в `teavm-spi-fix.jar`) уже включены в `toolchains/teavm/`.
 
 ---
 
-## Использование
+## Использование CLI
 
 Запуск из корня репозитория:
 
 ```powershell
+# 0. Проверка всех путей SDK
+dotnet run --project src/Cli -- doctor
+
 # 1. Инспекция .jar (класс запуска, разрешение экрана, API, quirks)
 dotnet run --project src/Cli -- inspect path/to/game.jar
 
-# 2. Сборка под Windows (отладка)
+# 2. Сборка под Windows (отладка; только Windows)
 dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_host --target host --debug-hud
 
-# 3. Сборка под PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF)
+# 3. Сборка под PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF; Windows, Linux и macOS)
 dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_miyoo --target miyoo
 
 # 4. Прогон 7 встроенных тестовых мидлетов
@@ -123,7 +136,8 @@ dotnet run --project src/Cli -- test-suite --target miyoo
 
 ## Структура проекта
 
-- [`src/Cli/`](src/Cli/) — сборщик на .NET 9 (`JarInspector`, `JarSanitizer`, `PakBuilder`, `BootstrapCodegen`, `BuildPipeline`)
+- [`src/Cli/`](src/Cli/) — сборщик на .NET 9 (`JarInspector`, `JarSanitizer`, `PakBuilder`, `BootstrapCodegen`, `BuildPipeline`, `doctor`)
+- [`scripts/`](scripts/) — кроссплатформенные Python-скрипты без внешних зависимостей (`setup_sdk.py`, `build_game.py`, `jar2pocketgo_gui.py`) и лаунчеры `.bat`/`.sh` в корне
 - [`src/MidpShims/`](src/MidpShims/) — Java-прослойка (`cldc/`, `midp/`, `vendor/`, `m3g/`, `mascotcapsule/`)
 - [`src/Runtime/`](src/Runtime/) — нативный рантайм на C99/C++17 (`core/`, `gfx/`, `input/`, `storage/`, `audio/`, `platform/`, `m3g/`)
 - [`toolchains/`](toolchains/) — `profiles.json`, `quirks.json`, комплект TeaVM `0.14.1`
