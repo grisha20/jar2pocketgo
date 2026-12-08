@@ -27,7 +27,7 @@ static int32_t g_dst_y0 = 0;
 static int32_t g_dst_w = MIDP_HW_WIDTH;
 static int32_t g_dst_h = MIDP_HW_HEIGHT;
 static bool g_lut_dirty = true;
-static bool g_hw_fb_border_dirty = true;
+static int32_t g_border_clear_frames = 2;
 static bool g_prev_overlay_open = false;
 static uint8_t g_prev_debug_hud = 0;
 
@@ -53,7 +53,7 @@ static inline uint16_t downscale_pair_565(uint16_t a, uint16_t b) {
 
 static void rebuild_scale_luts(void) {
     g_lut_dirty = false;
-    g_hw_fb_border_dirty = true;
+    g_border_clear_frames = 2;
     int32_t src_w = (g_scale_mode == MIDP_SCALE_ROTATE90) ? g_virt_h : g_virt_w;
     int32_t src_h = (g_scale_mode == MIDP_SCALE_ROTATE90) ? g_virt_w : g_virt_h;
     if (src_w <= 0) src_w = 1;
@@ -120,7 +120,7 @@ bool midp_gfx_init(int32_t virtual_w, int32_t virtual_h, MidpScaleMode scale_mod
     g_virt_h = (virtual_h > 0) ? virtual_h : 320;
     g_scale_mode = scale_mode;
     g_lut_dirty = true;
-    g_hw_fb_border_dirty = true;
+    g_border_clear_frames = 2;
     g_prev_overlay_open = false;
     g_prev_debug_hud = 0;
     memset(g_hw_fb, 0, sizeof(g_hw_fb));
@@ -648,7 +648,7 @@ void midp_copy_area(const MidpGraphics *g, int32_t x_src, int32_t y_src,
 extern void midp_hw_draw_text(uint16_t *hw_fb, int32_t hw_w, int32_t hw_h,
                               int32_t x, int32_t y, const char *ascii, uint16_t color);
 
-static void draw_debug_hud(void) {
+static void draw_debug_hud(uint16_t *hw_fb) {
     if (!midp_core_debug_hud_enabled()) return;
     MidpRuntimeStats st;
     midp_stats_get(&st);
@@ -661,11 +661,11 @@ static void draw_debug_hud(void) {
 
     for (int32_t y = 0; y < 10; y++) {
         for (int32_t x = 0; x < MIDP_HW_WIDTH; x++) {
-            uint16_t p = g_hw_fb[y * MIDP_HW_WIDTH + x];
-            g_hw_fb[y * MIDP_HW_WIDTH + x] = (uint16_t)((p & 0xF7DEu) >> 1);
+            uint16_t p = hw_fb[y * MIDP_HW_WIDTH + x];
+            hw_fb[y * MIDP_HW_WIDTH + x] = (uint16_t)((p & 0xF7DEu) >> 1);
         }
     }
-    midp_hw_draw_text(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT, 4, 1, line, 0xFFE0u);
+    midp_hw_draw_text(hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT, 4, 1, line, 0xFFE0u);
 }
 
 void midp_gfx_present(void) {
@@ -675,18 +675,29 @@ void midp_gfx_present(void) {
     uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
     if (g_lut_dirty) rebuild_scale_luts();
 
+    int32_t lock_pitch = 0;
+    uint16_t *locked_fb = midp_plat_lock_fb(&lock_pitch);
+    bool direct_fb = (locked_fb != NULL && lock_pitch == MIDP_HW_WIDTH);
+    if (locked_fb != NULL && !direct_fb) {
+        midp_plat_unlock_and_flip();
+    }
+    uint16_t *dst_fb = direct_fb ? locked_fb : g_hw_fb;
+
     bool overlay_open = midp_overlay_is_open();
     uint8_t dbg_hud = midp_core_debug_hud_enabled();
     bool has_borders = (g_dst_x0 > 0 || g_dst_y0 > 0 || g_dst_w < MIDP_HW_WIDTH || g_dst_h < MIDP_HW_HEIGHT);
-    if (has_borders && (g_hw_fb_border_dirty || (g_prev_overlay_open && !overlay_open) || (g_prev_debug_hud && !dbg_hud))) {
-        uint32_t *fb32 = (uint32_t *)g_hw_fb;
+    if ((g_prev_overlay_open && !overlay_open) || (g_prev_debug_hud && !dbg_hud)) {
+        g_border_clear_frames = 2;
+    }
+    if (has_borders && g_border_clear_frames > 0) {
+        uint32_t *fb32 = (uint32_t *)dst_fb;
         int32_t words = (MIDP_HW_WIDTH * MIDP_HW_HEIGHT) >> 1;
         for (int32_t i = 0; i < words; i++) fb32[i] = 0;
-        g_hw_fb_border_dirty = false;
+        g_border_clear_frames--;
     } else if (has_borders && dbg_hud && g_dst_x0 > 0) {
         int32_t right_x = g_dst_x0 + g_dst_w;
         for (int32_t y = 0; y < 10; y++) {
-            uint16_t *row = g_hw_fb + (size_t)y * MIDP_HW_WIDTH;
+            uint16_t *row = dst_fb + (size_t)y * MIDP_HW_WIDTH;
             memset(row, 0, (size_t)g_dst_x0 * sizeof(uint16_t));
             if (right_x < MIDP_HW_WIDTH) {
                 memset(row + right_x, 0, (size_t)(MIDP_HW_WIDTH - right_x) * sizeof(uint16_t));
@@ -705,7 +716,7 @@ void midp_gfx_present(void) {
             int32_t vx = g_virt_w - 1 - (int32_t)sy;
             if (vx < 0) vx = 0;
             if (vx >= g_virt_w) vx = g_virt_w - 1;
-            uint16_t *dst_row = g_hw_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
+            uint16_t *dst_row = dst_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
             for (int32_t x = 0; x < g_dst_w; x++) {
                 uint16_t vy = g_lut_x[x];
                 dst_row[x] = scr->rgb565[(size_t)vy * (size_t)g_virt_w + (size_t)vx];
@@ -714,7 +725,7 @@ void midp_gfx_present(void) {
     } else if (g_dst_x0 == 0 && g_dst_y0 == 0 &&
                g_dst_w == MIDP_HW_WIDTH && g_dst_h == MIDP_HW_HEIGHT &&
                g_virt_w == MIDP_HW_WIDTH && g_virt_h == MIDP_HW_HEIGHT) {
-        memcpy(g_hw_fb, scr->rgb565, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
+        memcpy(dst_fb, scr->rgb565, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
     } else if (g_scale_mode != MIDP_SCALE_CENTER &&
                (g_dst_w < g_virt_w || g_dst_h < g_virt_h)) {
         /* Fast integer 2x2 contrast-preserving downscale so 1px bitmap fonts never fade/drop */
@@ -722,19 +733,26 @@ void midp_gfx_present(void) {
             uint16_t sy0 = g_lut_y[y];
             uint16_t sy1 = g_lut_y1[y];
             const uint16_t *src_row0 = scr->rgb565 + (size_t)sy0 * (size_t)g_virt_w;
-            uint16_t *dst_row = g_hw_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
+            uint16_t *dst_row = dst_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
             if (sy0 == sy1) {
                 for (int32_t x = 0; x < g_dst_w; x++) {
-                    dst_row[x] = downscale_pair_565(src_row0[g_lut_x[x]], src_row0[g_lut_x1[x]]);
+                    uint16_t sx0 = g_lut_x[x];
+                    uint16_t sx1 = g_lut_x1[x];
+                    uint16_t p0 = src_row0[sx0];
+                    dst_row[x] = (sx0 == sx1) ? p0 : downscale_pair_565(p0, src_row0[sx1]);
                 }
             } else {
                 const uint16_t *src_row1 = scr->rgb565 + (size_t)sy1 * (size_t)g_virt_w;
                 for (int32_t x = 0; x < g_dst_w; x++) {
                     uint16_t sx0 = g_lut_x[x];
                     uint16_t sx1 = g_lut_x1[x];
-                    uint16_t top = downscale_pair_565(src_row0[sx0], src_row0[sx1]);
-                    uint16_t bot = downscale_pair_565(src_row1[sx0], src_row1[sx1]);
-                    dst_row[x] = downscale_pair_565(top, bot);
+                    if (sx0 == sx1) {
+                        dst_row[x] = downscale_pair_565(src_row0[sx0], src_row1[sx0]);
+                    } else {
+                        uint16_t top = downscale_pair_565(src_row0[sx0], src_row0[sx1]);
+                        uint16_t bot = downscale_pair_565(src_row1[sx0], src_row1[sx1]);
+                        dst_row[x] = downscale_pair_565(top, bot);
+                    }
                 }
             }
         }
@@ -742,7 +760,7 @@ void midp_gfx_present(void) {
         for (int32_t y = 0; y < g_dst_h; y++) {
             uint16_t sy = g_lut_y[y];
             const uint16_t *src_row = scr->rgb565 + (size_t)sy * (size_t)g_virt_w;
-            uint16_t *dst_row = g_hw_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
+            uint16_t *dst_row = dst_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
             if (g_dst_w == g_virt_w && g_lut_x[0] == 0 && g_lut_x[g_dst_w - 1] == g_virt_w - 1) {
                 memcpy(dst_row, src_row, (size_t)g_dst_w * sizeof(uint16_t));
             } else {
@@ -753,12 +771,16 @@ void midp_gfx_present(void) {
         }
     }
 
-    draw_debug_hud();
+    draw_debug_hud(dst_fb);
     if (midp_overlay_is_open()) {
-        midp_overlay_render(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
+        midp_overlay_render(dst_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
     }
     uint32_t tb0 = prof ? midp_plat_ticks_ms() : 0u;
-    midp_plat_blit_rgb565(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
+    if (direct_fb) {
+        midp_plat_unlock_and_flip();
+    } else {
+        midp_plat_blit_rgb565(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
+    }
     if (prof) {
         uint32_t t1 = midp_plat_ticks_ms();
         midp_profile_add_present(t1 - t0, t1 - tb0);

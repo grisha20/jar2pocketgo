@@ -182,10 +182,12 @@ public abstract class Transformable extends Object3D {
         for (int i = 0; i < tc; i++) dst.addAnimationTrack(getAnimationTrack(i));
     }
 
+    private static final float[] TMP_ANIM = new float[4];
+
     public int animate(int time) {
         int count = getAnimationTrackCount();
         if (count == 0) return 0;
-        float[] val = new float[4];
+        float[] val = TMP_ANIM;
         for (int i = 0; i < count; i++) {
             AnimationTrack tr = getAnimationTrack(i);
             KeyframeSequence ks = tr.getKeyframeSequence();

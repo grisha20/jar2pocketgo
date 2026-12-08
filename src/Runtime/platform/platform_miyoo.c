@@ -11,6 +11,8 @@
 #include <unistd.h>
 
 static SDL_Surface *g_screen = NULL;
+static int32_t g_hw_w = 320;
+static int32_t g_hw_h = 240;
 static bool g_headless = false;
 static bool g_audio_open = false;
 static MidpAudioCallback g_audio_cb = NULL;
@@ -36,6 +38,8 @@ static bool map_sdl_key(SDLKey sym, MidpPhysicalButton *out_btn) {
 }
 
 bool midp_plat_init(const char *window_title, int32_t hw_w, int32_t hw_h, bool headless) {
+    g_hw_w = hw_w > 0 ? hw_w : 320;
+    g_hw_h = hw_h > 0 ? hw_h : 240;
     g_headless = headless;
     if (headless) return true;
 
@@ -85,6 +89,27 @@ void midp_plat_blit_rgb565(const uint16_t *pixels, int32_t width, int32_t height
                    (size_t)copy_w * sizeof(uint16_t));
         }
     }
+    if (SDL_MUSTLOCK(g_screen)) {
+        SDL_UnlockSurface(g_screen);
+    }
+    SDL_Flip(g_screen);
+}
+
+uint16_t *midp_plat_lock_fb(int32_t *out_pitch_pixels) {
+    if (g_headless || !g_screen || !g_screen->format ||
+        g_screen->w != g_hw_w || g_screen->h != g_hw_h ||
+        g_screen->format->BitsPerPixel != 16 || (g_screen->pitch & 3) != 0) {
+        return NULL;
+    }
+    if (SDL_MUSTLOCK(g_screen)) {
+        if (SDL_LockSurface(g_screen) < 0) return NULL;
+    }
+    if (out_pitch_pixels) *out_pitch_pixels = (int32_t)(g_screen->pitch >> 1);
+    return (uint16_t *)g_screen->pixels;
+}
+
+void midp_plat_unlock_and_flip(void) {
+    if (g_headless || !g_screen) return;
     if (SDL_MUSTLOCK(g_screen)) {
         SDL_UnlockSurface(g_screen);
     }

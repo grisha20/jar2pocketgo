@@ -29,6 +29,7 @@ public class FigureLayout {
         this.scaleX = sx;
         this.scaleY = sy;
         this.perspectiveEnabled = false;
+        this.projDirty = true;
     }
 
     public int getCenterX() { return centerX; }
@@ -36,6 +37,7 @@ public class FigureLayout {
     public void setCenter(int cx, int cy) {
         this.centerX = cx;
         this.centerY = cy;
+        this.projDirty = true;
     }
 
     public void setPerspective(int zNear, int zFar, int angle) {
@@ -43,6 +45,7 @@ public class FigureLayout {
         this.zNear = zNear > 0 ? zNear : 1;
         this.zFar = zFar > this.zNear ? zFar : this.zNear + 1;
         this.fovAngle = angle > 0 ? angle : 512;
+        this.projDirty = true;
     }
 
     public void setPerspective(int zNear, int zFar, int width, int height) {
@@ -54,6 +57,7 @@ public class FigureLayout {
             double rad = 2.0 * Math.atan((height * 0.5) / this.zNear);
             this.fovAngle = (int) Math.round(Math.toDegrees(rad) * (4096.0 / 360.0));
         }
+        this.projDirty = true;
     }
 
     public void setAffineTransArray(AffineTrans[] trans) {
@@ -73,12 +77,35 @@ public class FigureLayout {
 
     private final float[] projMat = new float[16];
     private final int[] projQ16 = new int[16];
+    private boolean projDirty = true;
+    private int lastVpW = -1, lastVpH = -1, lastOffX = Integer.MIN_VALUE, lastOffY = Integer.MIN_VALUE;
+
+    private static int floatToQ16(float f) {
+        int bits = Float.floatToRawIntBits(f);
+        if ((bits & 0x7FFFFFFF) > 0x7F800000) return 0;
+        int exp = ((bits >>> 23) & 0xFF) - 127;
+        if (exp < -16) return 0;
+        int sign = bits & 0x80000000;
+        if (exp >= 15) return sign != 0 ? Integer.MIN_VALUE : Integer.MAX_VALUE;
+        int mant = (bits & 0x007FFFFF) | 0x00800000;
+        int shift = exp - 7;
+        int mag = (shift >= 0) ? (mant << shift) : (mant >>> -shift);
+        return sign != 0 ? -mag : mag;
+    }
 
     public int[] toProjectionQ16(int vpW, int vpH) {
         return toProjectionQ16(vpW, vpH, 0, 0);
     }
 
     public int[] toProjectionQ16(int vpW, int vpH, int offX, int offY) {
+        if (!projDirty && vpW == lastVpW && vpH == lastVpH && offX == lastOffX && offY == lastOffY) {
+            return projQ16;
+        }
+        projDirty = false;
+        lastVpW = vpW;
+        lastVpH = vpH;
+        lastOffX = offX;
+        lastOffY = offY;
         for (int i = 0; i < 16; i++) projMat[i] = 0.0f;
         float w = (vpW > 0) ? (float) vpW : 240.0f;
         float h = (vpH > 0) ? (float) vpH : 320.0f;
@@ -110,7 +137,7 @@ public class FigureLayout {
             projMat[13] = 1.0f - (2.0f * cy / h);
             projMat[15] = 1.0f;
         }
-        for (int i = 0; i < 16; i++) projQ16[i] = (int) (projMat[i] * 65536.0f);
+        for (int i = 0; i < 16; i++) projQ16[i] = floatToQ16(projMat[i]);
         return projQ16;
     }
 }

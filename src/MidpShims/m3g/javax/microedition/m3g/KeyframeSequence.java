@@ -127,13 +127,6 @@ public class KeyframeSequence extends Object3D {
             float ry = y0 + (y1 - y0) * alpha;
             float rz = z0 + (z1 - z0) * alpha;
             float rw = w0 + (w1 - w0) * alpha;
-            double invLen = Math.sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
-            if (invLen > 1e-6) {
-                float s = (float) (1.0 / invLen);
-                rx *= s; ry *= s; rz *= s; rw *= s;
-            } else {
-                rx = 0.0f; ry = 0.0f; rz = 0.0f; rw = 1.0f;
-            }
             out[0] = rx; out[1] = ry; out[2] = rz; out[3] = rw;
         } else {
             for (int c = 0; c < componentCount; c++) {

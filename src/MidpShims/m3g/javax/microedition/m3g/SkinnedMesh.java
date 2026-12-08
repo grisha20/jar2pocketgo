@@ -1,6 +1,8 @@
 package javax.microedition.m3g;
 
+import jar2pocketgo.Native3DBridge;
 import java.util.Vector;
+import org.teavm.interop.Address;
 
 public class SkinnedMesh extends Mesh {
     private final Group skeleton;
@@ -14,6 +16,7 @@ public class SkinnedMesh extends Mesh {
     private boolean hasSkin = false;
     private int compiledVCount = -1;
     private BoneSlot[] boneArray;
+    private int[] boneMatsQ16;
     private int[] vtxStart;
     private byte[] vtxLen;
     private short[] entryBone;
@@ -21,10 +24,16 @@ public class SkinnedMesh extends Mesh {
     private int[] skinnedPosQ16;
     private short[] skinnedNormQ14;
 
+    private int skelNodeCount = 0;
+    private Node[] skelNodes;
+    private Node[] skelExpectedParent;
+    private int[] skelParentIdx;
+    private Transform[] skelWorld;
+    private int[] boneToSkelIdx;
+
     private static final class BoneSlot {
         final Node bone;
         final Transform restInv = new Transform();
-        final int[] skinMatQ16 = new int[12];
 
         BoneSlot(Node bone) {
             this.bone = bone;
@@ -161,6 +170,8 @@ public class SkinnedMesh extends Mesh {
         int slotCount = boneSlots.size();
         boneArray = new BoneSlot[slotCount];
         for (int i = 0; i < slotCount; i++) boneArray[i] = boneSlots.elementAt(i);
+        boneMatsQ16 = new int[slotCount * 12];
+        buildSkelCache();
 
         vtxStart = new int[vCount];
         vtxLen = new byte[vCount];
@@ -211,6 +222,72 @@ public class SkinnedMesh extends Mesh {
         System.arraycopy(restPosQ16, 0, skinnedPosQ16, 0, Math.min(restPosQ16.length, skinnedPosQ16.length));
     }
 
+    private void buildSkelCache() {
+        int slotCount = (boneArray != null) ? boneArray.length : 0;
+        skelNodeCount = 0;
+        if (slotCount <= 0) {
+            boneToSkelIdx = null;
+            return;
+        }
+        int cap = Math.max(16, slotCount * 2);
+        Node[] nodes = new Node[cap];
+        Node[] expParents = new Node[cap];
+        int[] pIdx = new int[cap];
+        int[] bToS = new int[slotCount];
+        int cnt = 0;
+
+        for (int i = 0; i < slotCount; i++) {
+            bToS[i] = -1;
+            int depth = 0;
+            Node cur = boneArray[i].bone;
+            while (cur != null && cur != this && depth < bonePathScratch.length) {
+                bonePathScratch[depth++] = cur;
+                if (cur == skeleton) break;
+                cur = cur.getParent();
+            }
+            int prevIdx = -1;
+            for (int j = depth - 1; j >= 0; j--) {
+                Node n = bonePathScratch[j];
+                int found = -1;
+                for (int k = 0; k < cnt; k++) {
+                    if (nodes[k] == n) {
+                        found = k;
+                        break;
+                    }
+                }
+                if (found < 0) {
+                    if (cnt >= cap) {
+                        int ncap = cap * 2;
+                        Node[] nn = new Node[ncap];
+                        Node[] nep = new Node[ncap];
+                        int[] npi = new int[ncap];
+                        System.arraycopy(nodes, 0, nn, 0, cnt);
+                        System.arraycopy(expParents, 0, nep, 0, cnt);
+                        System.arraycopy(pIdx, 0, npi, 0, cnt);
+                        nodes = nn; expParents = nep; pIdx = npi;
+                        cap = ncap;
+                    }
+                    found = cnt++;
+                    nodes[found] = n;
+                    expParents[found] = n.getParent();
+                    pIdx[found] = prevIdx;
+                }
+                prevIdx = found;
+            }
+            bToS[i] = prevIdx;
+        }
+
+        skelNodeCount = cnt;
+        skelNodes = nodes;
+        skelExpectedParent = expParents;
+        skelParentIdx = pIdx;
+        boneToSkelIdx = bToS;
+        skelWorld = new Transform[cnt];
+        for (int i = 0; i < cnt; i++) {
+            skelWorld[i] = new Transform();
+        }
+    }
+
     public void updateSkin(boolean needNormals) {
         VertexBuffer vb = getVertexBuffer();
         if (vb == null) {
@@ -229,107 +306,87 @@ public class SkinnedMesh extends Mesh {
             return;
         }
 
-        for (int i = 0; i < boneArray.length; i++) {
-            BoneSlot bs = boneArray[i];
-            computeBoneToMeshTransform(bs.bone, scratchCur);
-            scratchCur.postMultiply(bs.restInv);
-            float[] sm = scratchCur.internalRaw();
-            int[] q = bs.skinMatQ16;
-            q[0]  = (int) (sm[0]  * 65536.0f);
-            q[1]  = (int) (sm[4]  * 65536.0f);
-            q[2]  = (int) (sm[8]  * 65536.0f);
-            q[3]  = (int) (sm[12] * 65536.0f);
-            q[4]  = (int) (sm[1]  * 65536.0f);
-            q[5]  = (int) (sm[5]  * 65536.0f);
-            q[6]  = (int) (sm[9]  * 65536.0f);
-            q[7]  = (int) (sm[13] * 65536.0f);
-            q[8]  = (int) (sm[2]  * 65536.0f);
-            q[9]  = (int) (sm[6]  * 65536.0f);
-            q[10] = (int) (sm[10] * 65536.0f);
-            q[11] = (int) (sm[14] * 65536.0f);
-        }
-
-        for (int v = 0; v < vCount; v++) {
-            int cnt = vtxLen[v] & 0xFF;
-            if (cnt == 0) continue;
-            int pIdx = v * 3;
-            int px = restPosQ16[pIdx];
-            int py = restPosQ16[pIdx + 1];
-            int pz = restPosQ16[pIdx + 2];
-            int off = vtxStart[v];
-            if (cnt == 1) {
-                int[] q = boneArray[entryBone[off]].skinMatQ16;
-                skinnedPosQ16[pIdx]     = (int) (((long) q[0] * px + (long) q[1] * py + (long) q[2]  * pz) >> 16) + q[3];
-                skinnedPosQ16[pIdx + 1] = (int) (((long) q[4] * px + (long) q[5] * py + (long) q[6]  * pz) >> 16) + q[7];
-                skinnedPosQ16[pIdx + 2] = (int) (((long) q[8] * px + (long) q[9] * py + (long) q[10] * pz) >> 16) + q[11];
-            } else {
-                long ax = 0, ay = 0, az = 0;
-                for (int k = 0; k < cnt; k++) {
-                    int idx = off + k;
-                    int[] q = boneArray[entryBone[idx]].skinMatQ16;
-                    long tx = (((long) q[0] * px + (long) q[1] * py + (long) q[2]  * pz) >> 16) + q[3];
-                    long ty = (((long) q[4] * px + (long) q[5] * py + (long) q[6]  * pz) >> 16) + q[7];
-                    long tz = (((long) q[8] * px + (long) q[9] * py + (long) q[10] * pz) >> 16) + q[11];
-                    int wq = entryWeightQ16[idx];
-                    ax += tx * wq;
-                    ay += ty * wq;
-                    az += tz * wq;
+        boolean cacheOk = (skelNodeCount > 0);
+        if (cacheOk) {
+            for (int k = 0; k < skelNodeCount; k++) {
+                if (skelParentIdx[k] >= 0 && skelNodes[k].getParent() != skelExpectedParent[k]) {
+                    cacheOk = false;
+                    break;
                 }
-                skinnedPosQ16[pIdx]     = (int) (ax >> 16);
-                skinnedPosQ16[pIdx + 1] = (int) (ay >> 16);
-                skinnedPosQ16[pIdx + 2] = (int) (az >> 16);
+            }
+        }
+        if (cacheOk) {
+            for (int k = 0; k < skelNodeCount; k++) {
+                Transform loc = skelNodes[k].internalCompositeTransform();
+                int pIdx = skelParentIdx[k];
+                Transform w = skelWorld[k];
+                if (pIdx < 0) {
+                    w.set(loc);
+                } else {
+                    Transform pw = skelWorld[pIdx];
+                    if (pw.isIdentity()) {
+                        w.set(loc);
+                    } else if (loc.isIdentity()) {
+                        w.set(pw);
+                    } else {
+                        w.set(pw);
+                        w.postMultiply(loc);
+                    }
+                }
             }
         }
 
+        int[] mats = boneMatsQ16;
+        for (int i = 0; i < boneArray.length; i++) {
+            BoneSlot bs = boneArray[i];
+            int si = (cacheOk && boneToSkelIdx != null) ? boneToSkelIdx[i] : -1;
+            if (si >= 0) {
+                scratchCur.set(skelWorld[si]);
+            } else {
+                computeBoneToMeshTransform(bs.bone, scratchCur);
+            }
+            scratchCur.postMultiply(bs.restInv);
+            float[] sm = scratchCur.internalRaw();
+            int off = i * 12;
+            mats[off]      = Transform.floatToQ16(sm[0]);
+            mats[off + 1]  = Transform.floatToQ16(sm[4]);
+            mats[off + 2]  = Transform.floatToQ16(sm[8]);
+            mats[off + 3]  = Transform.floatToQ16(sm[12]);
+            mats[off + 4]  = Transform.floatToQ16(sm[1]);
+            mats[off + 5]  = Transform.floatToQ16(sm[5]);
+            mats[off + 6]  = Transform.floatToQ16(sm[9]);
+            mats[off + 7]  = Transform.floatToQ16(sm[13]);
+            mats[off + 8]  = Transform.floatToQ16(sm[2]);
+            mats[off + 9]  = Transform.floatToQ16(sm[6]);
+            mats[off + 10] = Transform.floatToQ16(sm[10]);
+            mats[off + 11] = Transform.floatToQ16(sm[14]);
+        }
+
+        short[] restNorm = null;
         if (needNormals) {
-            short[] restNorm = vb.flattenNormalsQ14();
+            restNorm = vb.flattenNormalsQ14();
             if (restNorm != null) {
                 if (skinnedNormQ14 == null || skinnedNormQ14.length < restNorm.length) {
                     skinnedNormQ14 = new short[restNorm.length];
                     System.arraycopy(restNorm, 0, skinnedNormQ14, 0, restNorm.length);
                 }
-                for (int v = 0; v < vCount; v++) {
-                    int cnt = vtxLen[v] & 0xFF;
-                    if (cnt == 0) continue;
-                    int pIdx = v * 3;
-                    int nx = restNorm[pIdx];
-                    int ny = restNorm[pIdx + 1];
-                    int nz = restNorm[pIdx + 2];
-                    int off = vtxStart[v];
-                    int outX, outY, outZ;
-                    if (cnt == 1) {
-                        int[] q = boneArray[entryBone[off]].skinMatQ16;
-                        outX = (int) (((long) q[0] * nx + (long) q[1] * ny + (long) q[2]  * nz) >> 16);
-                        outY = (int) (((long) q[4] * nx + (long) q[5] * ny + (long) q[6]  * nz) >> 16);
-                        outZ = (int) (((long) q[8] * nx + (long) q[9] * ny + (long) q[10] * nz) >> 16);
-                    } else {
-                        long ax = 0, ay = 0, az = 0;
-                        for (int k = 0; k < cnt; k++) {
-                            int idx = off + k;
-                            int[] q = boneArray[entryBone[idx]].skinMatQ16;
-                            long tx = ((long) q[0] * nx + (long) q[1] * ny + (long) q[2]  * nz) >> 16;
-                            long ty = ((long) q[4] * nx + (long) q[5] * ny + (long) q[6]  * nz) >> 16;
-                            long tz = ((long) q[8] * nx + (long) q[9] * ny + (long) q[10] * nz) >> 16;
-                            int wq = entryWeightQ16[idx];
-                            ax += tx * wq;
-                            ay += ty * wq;
-                            az += tz * wq;
-                        }
-                        outX = (int) (ax >> 16);
-                        outY = (int) (ay >> 16);
-                        outZ = (int) (az >> 16);
-                    }
-                    if (outX > 16384) outX = 16384; else if (outX < -16384) outX = -16384;
-                    if (outY > 16384) outY = 16384; else if (outY < -16384) outY = -16384;
-                    if (outZ > 16384) outZ = 16384; else if (outZ < -16384) outZ = -16384;
-                    skinnedNormQ14[pIdx]     = (short) outX;
-                    skinnedNormQ14[pIdx + 1] = (short) outY;
-                    skinnedNormQ14[pIdx + 2] = (short) outZ;
-                }
             } else {
                 skinnedNormQ14 = null;
             }
         }
+
+        Native3DBridge.m3gSkin(
+            Address.ofData(mats),
+            boneArray.length,
+            Address.ofData(restPosQ16),
+            (needNormals && restNorm != null) ? Address.ofData(restNorm) : Address.fromInt(0),
+            Address.ofData(vtxStart),
+            Address.ofData(vtxLen),
+            Address.ofData(entryBone),
+            Address.ofData(entryWeightQ16),
+            vCount,
+            Address.ofData(skinnedPosQ16),
+            (needNormals && skinnedNormQ14 != null) ? Address.ofData(skinnedNormQ14) : Address.fromInt(0));
     }
 
     public int[] skinnedPositionsQ16() {

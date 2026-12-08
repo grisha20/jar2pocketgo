@@ -46,6 +46,40 @@ void midp_3d_draw_triangles(
     int32_t z_test,
     int32_t z_write);
 
+void midp_3d_m3g_skin(
+    void *bone_mats_q16, int32_t bone_count,
+    void *rest_pos_q16,
+    void *rest_norm_q14,
+    void *vtx_start,
+    void *vtx_len,
+    void *entry_bone,
+    void *entry_weight_q16,
+    int32_t v_count,
+    void *out_pos_q16,
+    void *out_norm_q14);
+
+void midp_3d_mascot_eval_action(
+    int32_t num_bones,
+    int32_t frame_q16,
+    void *bone_desc,
+    void *track_data,
+    void *out_mats_412);
+
+void midp_3d_mascot_skin(
+    int32_t num_bones,
+    void *bone_seg_verts,
+    void *bone_parent,
+    void *bind_mats_412,
+    void *action_mats_412,
+    void *world_mats_412,
+    int32_t num_verts,
+    void *v_xyz_s16,
+    void *n_xyz_s16,
+    void *w_xyz_s32,
+    void *wn_xyz_s16,
+    void *c_tri_v, int32_t c_vert_count, void *c_pos_q16, void *c_norms_q14,
+    void *t_tri_v, int32_t t_vert_count, void *t_pos_q16, void *t_norms_q14);
+
 #ifdef __cplusplus
 }
 #endif

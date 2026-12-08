@@ -164,6 +164,14 @@ void midp_plat_blit_rgb565(const uint16_t *pixels, int32_t width, int32_t height
     UpdateWindow(g_hwnd);
 }
 
+uint16_t *midp_plat_lock_fb(int32_t *out_pitch_pixels) {
+    (void)out_pitch_pixels;
+    return NULL;
+}
+
+void midp_plat_unlock_and_flip(void) {
+}
+
 bool midp_plat_poll_events(bool rotate90_active) {
     g_rotate90 = rotate90_active;
     if (g_headless) return !g_closed;

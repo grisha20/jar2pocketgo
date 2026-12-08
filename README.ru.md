@@ -29,11 +29,11 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 ```
 
 ### Возможности рантайма
-- **Нативный AOT без JVM:** TeaVM переводит байткод в компактный 16-битный **Thumb-1** (`all.c`), который линкуется с 32-битным целочисленным рантаймом **ARMv5TE (`-marm`)** (возврат памяти `MADV_DONTNEED`, сборка пула `MidpImage` при полном GC и профилировщик `MIDP_PROFILE=1`).
-- **Целочисленный софтверный 3D (`libmidp_3d.a`):** субпиксельный растеризатор `Q28.4`, трансформации в `Q16.16`, Z-буфер, перспективная коррекция на базе `CLZ`, вершинный кэш, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
+- **Нативный AOT без JVM:** TeaVM переводит байткод в компактный 16-битный **Thumb-1** (`all.c`), который линкуется с 32-битным целочисленным рантаймом **ARMv5TE (`-marm`)** (возврат памяти `MADV_DONTNEED`, сборка пула `MidpImage` при полном GC, zero-copy вывод в SDL framebuffer `present` и профилировщик `MIDP_PROFILE=1`).
+- **Целочисленный софтверный 3D (`libmidp_3d.a`):** субпиксельный растеризатор `Q28.4`, трансформации в `Q16.16`, Z-буфер, перспективная коррекция и по-треугольные градиенты `TriGrads` без деления (`CLZ` + `rcp_q30` Ньютона — Рафсона), освещение в model-space (`M^T·L`), вершинный кэш на `4096` вершин, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
 - **3D и вендорные API:**
-  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный `Loader` `.m3g` (с zlib), `Camera`, `Fog`, ключевая анимация.
-  - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) скелетный скиннинг, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
+  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (нативный скиннинг на ARMv5TE C++), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный `Loader` `.m3g` (с zlib), `Camera`, `Fog`, ключевая анимация.
+  - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) нативная оценка треков и скиннинг на C++, дедупликация вершин (`g_vcache` + кэш бакетов), целочисленная тригонометрия `AffineTrans`, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
   - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + WAV + `playTone`.
 - **Портретные игры `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `FIT` и полноэкранный `ROT90` с автоповоротом крестовины.
 
@@ -46,12 +46,12 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 МБ RSS, 0 swap |
 | **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 МБ RSS |
 | **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 МГц, Q20 LUT + вершинный кэш |
-| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **31–33 FPS** | 6.7 МБ RSS, 18–19 у костра |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **20–23 FPS** | 696 МГц; 15–18 лагерь (костёр, 3 NPC), 33–37 земля |
 | **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 МБ ELF, [раскладка](examples/mecraft-pocketgo/) |
-| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **17–19 FPS** | 7.8 МБ RSS, скелетный скиннинг |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–21 FPS** | Коридор 16–18, старт 21; нативный C++ скиннинг |
 | **Racing Time 2** | M3G (порт с LG GD330) | 240×320 | **3.1–10.8 FPS** | 1.16 МБ ELF, плотный трафик/город |
 | **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 МБ RSS, 0 swap |
-| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **14.2 FPS** | 6.7 МБ RSS, скиннинг 123 костей |
+| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Упирается в кап 20 FPS в бою; C++ скиннинг и vcache |
 | **FIFA 11** | MIDP 2.0 | 320×240 | **60 FPS** | 8.2 МБ RSS, полная скорость |
 | **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **37–47 FPS** | 7.4 МБ RSS, пул IMG 607 КБ |
 | **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **31–32 FPS** | 5.9 МБ RSS |
@@ -61,17 +61,59 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 ### Скриншоты
 
-| S.T.A.L.K.E.R. Mobile HD (PocketGo v1) | Rally Master Pro 3D | Deep 3D |
-| :---: | :---: | :---: |
-| ![S.T.A.L.K.E.R. Mobile HD](docs/media/stalker_hd.png) | ![Rally Master Pro 3D](docs/media/rally_master_pro.png) | ![Deep 3D](docs/media/deep_3d.png) |
-
-| Fly & Destroy 3D | Devil May Cry 3D | Asphalt 4 (2D) |
-| :---: | :---: | :---: |
-| ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) | ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
-
-| MeCraft (PocketGo v1) | Racing Time 2 |
-| :---: | :---: |
-| ![MeCraft на PocketGo v1](docs/media/mecraft.png) | ![Racing Time 2](docs/media/racing_time_2.png) |
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/media/stalker_hd.png" width="260" alt="S.T.A.L.K.E.R. Mobile HD" /><br />
+      <b>S.T.A.L.K.E.R. Mobile HD</b><br />
+      <sub>M3G (HD-мод) · 20–23 FPS (15–18 лагерь)</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/tomb_raider_underworld.png" width="260" alt="Tomb Raider: Underworld" /><br />
+      <b>Tomb Raider: Underworld</b><br />
+      <sub>M3G (SkinnedMesh) · 16–21 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/mecraft.png" width="260" alt="MeCraft 2.2" /><br />
+      <b>MeCraft 2.2</b><br />
+      <sub>M3G (320×240) · 25–33 FPS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/media/rally_master_pro.png" width="260" alt="Rally Master Pro 3D" /><br />
+      <b>Rally Master Pro 3D</b><br />
+      <sub>M3G ABYSS · 49–56 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/deep_3d.png" width="260" alt="Deep 3D: Submarine Odyssey" /><br />
+      <b>Deep 3D: Submarine Odyssey</b><br />
+      <sub>M3G ABYSS · 59–70 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/racing_time_2.png" width="260" alt="Racing Time 2" /><br />
+      <b>Racing Time 2</b><br />
+      <sub>M3G (240×320) · 3.1–10.8 FPS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/media/devil_may_cry_3d.png" width="260" alt="Devil May Cry 3D" /><br />
+      <b>Devil May Cry 3D</b><br />
+      <sub>Mascot Capsule v3 · 18–20 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/fly_and_destroy_3d.png" width="260" alt="Fly &amp; Destroy 3D" /><br />
+      <b>Fly &amp; Destroy 3D</b><br />
+      <sub>Mascot Capsule v3 · 21–22 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/asphalt_4.png" width="260" alt="Asphalt 4 (S40)" /><br />
+      <b>Asphalt 4 (S40)</b><br />
+      <sub>Gameloft 2D · 9.8 FPS (лимит игры)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

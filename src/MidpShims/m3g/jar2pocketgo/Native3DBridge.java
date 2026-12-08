@@ -37,4 +37,41 @@ public final class Native3DBridge {
         int cullMode,
         int zTest,
         int zWrite);
+
+    @Import(name = "midp_3d_m3g_skin") @Unmanaged
+    public static native void m3gSkin(
+        Address boneMatsQ16, int boneCount,
+        Address restPosQ16,
+        Address restNormQ14,
+        Address vtxStart,
+        Address vtxLen,
+        Address entryBone,
+        Address entryWeightQ16,
+        int vCount,
+        Address outPosQ16,
+        Address outNormQ14);
+
+    @Import(name = "midp_3d_mascot_eval_action") @Unmanaged
+    public static native void mascotEvalAction(
+        int numBones,
+        int frameQ16,
+        Address boneDesc,
+        Address trackData,
+        Address outMats412);
+
+    @Import(name = "midp_3d_mascot_skin") @Unmanaged
+    public static native void mascotSkin(
+        int numBones,
+        Address boneSegVerts,
+        Address boneParent,
+        Address bindMats412,
+        Address actionMats412,
+        Address worldMats412,
+        int numVerts,
+        Address vXyzS16,
+        Address nXyzS16,
+        Address wXyzS32,
+        Address wnXyzS16,
+        Address cTriV, int cVertCount, Address cPosQ16, Address cNormsQ14,
+        Address tTriV, int tVertCount, Address tPosQ16, Address tNormsQ14);
 }

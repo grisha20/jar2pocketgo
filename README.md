@@ -29,11 +29,11 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 ```
 
 ### Runtime Highlights
-- **Native AOT, no JVM:** TeaVM compiles game bytecode to compact 16-bit **Thumb-1** (`all.c`) linked with a 32-bit **ARMv5TE (`-marm`)** fixed-point runtime (`MADV_DONTNEED` heap uncommit, GC-coupled `MidpImage` reclamation, and env-gated `MIDP_PROFILE=1` telemetry).
-- **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer, `Q16.16` transforms, Z-buffer, `CLZ`-based perspective correction, vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
+- **Native AOT, no JVM:** TeaVM compiles game bytecode to compact 16-bit **Thumb-1** (`all.c`) linked with a 32-bit **ARMv5TE (`-marm`)** fixed-point runtime (`MADV_DONTNEED` heap uncommit, GC-coupled `MidpImage` reclamation, direct zero-copy SDL framebuffer `present`, and env-gated `MIDP_PROFILE=1` telemetry).
+- **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer, `Q16.16` transforms, Z-buffer, division-free `CLZ` + Newton–Raphson `rcp_q30` projection & `TriGrads`, model-space lighting (`M^T·L`), `4096`-entry vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
 - **3D & Vendor APIs:**
-  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (zlib), `Camera`, `Fog`, keyframe animation.
-  - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) skeletal skinning, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
+  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (native ARMv5TE C++ skeletal skinning), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (zlib), `Camera`, `Fog`, keyframe animation.
+  - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) native C++ track eval & skeletal skinning, vertex deduplication (`g_vcache` + bucket cache), integer `AffineTrans` trig, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
   - **2D & Audio:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` saves), 8-voice integer MIDI synth + WAV + `playTone`.
 - **Portrait 240×320 games:** contrast-preserving 2×2 RGB565 downscale (`FIT`) and full-screen `ROT90` with automatic D-Pad rotation.
 
@@ -46,12 +46,12 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 MB RSS, 0 swap |
 | **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 MB RSS |
 | **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 MHz, Q20 LUT + vertex cache |
-| **S.T.A.L.K.E.R. Mobile HD** | M3G (ae-mods.ru HD mod) | 320×240 | **31–33 FPS** | 6.7 MB RSS, 18–19 heavy campfire |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (ae-mods.ru HD mod) | 320×240 | **20–23 FPS** | 696 MHz; 15–18 campfire (3 NPCs), 33–37 open terrain |
 | **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 MB ELF, [controls](examples/mecraft-pocketgo/) |
-| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **17–19 FPS** | 7.8 MB RSS, skeletal skinning |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–21 FPS** | Corridor 16–18, start 21; native C++ skinning |
 | **Racing Time 2** | M3G (LG GD330 port) | 240×320 | **3.1–10.8 FPS** | 1.16 MB ELF, dense city geometry |
 | **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 MB RSS, 0 swap |
-| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **14.2 FPS** | 6.7 MB RSS, 123-bone skinning |
+| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Hits 20 FPS combat cap; native C++ skinning & vcache |
 | **FIFA 11** | MIDP 2.0 | 320×240 | **60 FPS** | 8.2 MB RSS, full speed |
 | **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **37–47 FPS** | 7.4 MB RSS, 607 KB IMG pool |
 | **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **31–32 FPS** | 5.9 MB RSS |
@@ -61,17 +61,59 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 ### Screenshots
 
-| S.T.A.L.K.E.R. Mobile HD (PocketGo v1) | Rally Master Pro 3D | Deep 3D |
-| :---: | :---: | :---: |
-| ![S.T.A.L.K.E.R. Mobile HD](docs/media/stalker_hd.png) | ![Rally Master Pro 3D](docs/media/rally_master_pro.png) | ![Deep 3D](docs/media/deep_3d.png) |
-
-| Fly & Destroy 3D | Devil May Cry 3D | Asphalt 4 (2D) |
-| :---: | :---: | :---: |
-| ![Fly & Destroy 3D](docs/media/fly_and_destroy_3d.png) | ![Devil May Cry 3D](docs/media/devil_may_cry_3d.png) | ![Asphalt 4](docs/media/asphalt_4.png) |
-
-| MeCraft (PocketGo v1) | Racing Time 2 |
-| :---: | :---: |
-| ![MeCraft on PocketGo v1](docs/media/mecraft.png) | ![Racing Time 2](docs/media/racing_time_2.png) |
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/media/stalker_hd.png" width="260" alt="S.T.A.L.K.E.R. Mobile HD" /><br />
+      <b>S.T.A.L.K.E.R. Mobile HD</b><br />
+      <sub>M3G (ae-mods HD) · 20–23 FPS (15–18 campfire)</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/tomb_raider_underworld.png" width="260" alt="Tomb Raider: Underworld" /><br />
+      <b>Tomb Raider: Underworld</b><br />
+      <sub>M3G (SkinnedMesh) · 16–21 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/mecraft.png" width="260" alt="MeCraft 2.2" /><br />
+      <b>MeCraft 2.2</b><br />
+      <sub>M3G (320×240) · 25–33 FPS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/media/rally_master_pro.png" width="260" alt="Rally Master Pro 3D" /><br />
+      <b>Rally Master Pro 3D</b><br />
+      <sub>M3G ABYSS · 49–56 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/deep_3d.png" width="260" alt="Deep 3D: Submarine Odyssey" /><br />
+      <b>Deep 3D: Submarine Odyssey</b><br />
+      <sub>M3G ABYSS · 59–70 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/racing_time_2.png" width="260" alt="Racing Time 2" /><br />
+      <b>Racing Time 2</b><br />
+      <sub>M3G (240×320) · 3.1–10.8 FPS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/media/devil_may_cry_3d.png" width="260" alt="Devil May Cry 3D" /><br />
+      <b>Devil May Cry 3D</b><br />
+      <sub>Mascot Capsule v3 · 18–20 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/fly_and_destroy_3d.png" width="260" alt="Fly &amp; Destroy 3D" /><br />
+      <b>Fly &amp; Destroy 3D</b><br />
+      <sub>Mascot Capsule v3 · 21–22 FPS</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/media/asphalt_4.png" width="260" alt="Asphalt 4 (S40)" /><br />
+      <b>Asphalt 4 (S40)</b><br />
+      <sub>Gameloft 2D · 9.8 FPS (game cap)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

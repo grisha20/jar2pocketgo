@@ -16,6 +16,10 @@ void midp_plat_shutdown(void);
 /* Uploads 320x240 RGB565 frame to SDL 1.2 surface (miyoo) or host DIB (host) */
 void midp_plat_blit_rgb565(const uint16_t *pixels, int32_t width, int32_t height);
 
+/* Optional zero-copy direct framebuffer lock (returns NULL if unsupported) */
+uint16_t *midp_plat_lock_fb(int32_t *out_pitch_pixels);
+void midp_plat_unlock_and_flip(void);
+
 /* Pumps OS/SDL events and dispatches mapped buttons to midp_input */
 bool midp_plat_poll_events(bool rotate90_active);
 

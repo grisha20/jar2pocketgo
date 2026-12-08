@@ -42,10 +42,6 @@ public class Graphics3D {
     public static final int PATTR_BLEND_ADD          = 0x40;
     public static final int PATTR_BLEND_SUB          = 0x60;
 
-    private static final int[] IDENTITY_Q16 = new int[] {
-        65536, 0, 0, 0,  0, 65536, 0, 0,  0, 0, 65536, 0,  0, 0, 0, 65536
-    };
-
     private Graphics bound;
     private int targetHandle = -1;
     private int vpW = 240, vpH = 320;
@@ -108,7 +104,7 @@ public class Graphics3D {
             Address cNormAddr = (useLight && figure.cNormsQ14 != null) ? Address.ofData(figure.cNormsQ14) : Address.fromInt(0);
             if (figure.cBucketMask == 1) {
                 Native3DBridge.drawTriangles(
-                    Address.ofData(IDENTITY_Q16),
+                    Address.fromInt(0),
                     Address.ofData(figure.cPosQ16), figure.cVertCount,
                     Address.fromInt(0), cColAddr, cNormAddr,
                     Address.ofData(figure.cIndicesU16), figure.cIdxCount,
@@ -117,8 +113,8 @@ public class Graphics3D {
             } else {
                 for (int bkt = 0; bkt < 10; bkt++) {
                     if ((figure.cBucketMask & (1 << bkt)) == 0) continue;
-                    int cnt = figure.buildColoredIndicesForBucket(bkt, figure.cIndicesU16);
-                    if (cnt < 3) continue;
+                    short[] idx = figure.getColoredIndicesForBucket(bkt);
+                    if (idx == null || idx.length < 3) continue;
                     int cull = (bkt == 0 || bkt == 2) ? singleCull : 2;
                     int bm = 0;
                     int zw = 1;
@@ -129,10 +125,10 @@ public class Graphics3D {
                         zw = 0;
                     }
                     Native3DBridge.drawTriangles(
-                        Address.ofData(IDENTITY_Q16),
+                        Address.fromInt(0),
                         Address.ofData(figure.cPosQ16), figure.cVertCount,
                         Address.fromInt(0), cColAddr, cNormAddr,
-                        Address.ofData(figure.cIndicesU16), cnt,
+                        Address.ofData(idx), idx.length,
                         0, bm, cull, 1, zw
                     );
                 }
@@ -147,7 +143,7 @@ public class Graphics3D {
                 int texHandle = (tex != null) ? tex.internalOpaqueHandle() : 0;
                 int[] uvQ16 = (tex != null) ? figure.getNormalizedUvQ16(tex.internalWidth(), tex.internalHeight()) : null;
                 Native3DBridge.drawTriangles(
-                    Address.ofData(IDENTITY_Q16),
+                    Address.fromInt(0),
                     Address.ofData(figure.tPosQ16), figure.tVertCount,
                     uvQ16 != null ? Address.ofData(uvQ16) : Address.fromInt(0),
                     Address.fromInt(0),
@@ -171,8 +167,8 @@ public class Graphics3D {
                         zw = 0;
                     }
                     for (int slot = 0; slot < slots; slot++) {
-                        int cnt = figure.buildIndicesForTexBucket(slot, bkt, figure.tIndicesU16);
-                        if (cnt < 3) continue;
+                        short[] idx = figure.getIndicesForTexBucket(slot, bkt);
+                        if (idx == null || idx.length < 3) continue;
                         Texture tex = figure.getTextureAt(slot);
                         int texHandle = 0;
                         if (tex != null) {
@@ -181,10 +177,10 @@ public class Graphics3D {
                         int[] uvQ16 = (tex != null) ? figure.getNormalizedUvQ16(tex.internalWidth(), tex.internalHeight()) : null;
                         Address uvAddr = uvQ16 != null ? Address.ofData(uvQ16) : Address.fromInt(0);
                         Native3DBridge.drawTriangles(
-                            Address.ofData(IDENTITY_Q16),
+                            Address.fromInt(0),
                             Address.ofData(figure.tPosQ16), figure.tVertCount,
                             uvAddr, Address.fromInt(0), (bkt >= 4) ? Address.fromInt(0) : normAddr,
-                            Address.ofData(figure.tIndicesU16), cnt,
+                            Address.ofData(idx), idx.length,
                             texHandle, bm, cull, 1, zw
                         );
                     }
@@ -363,7 +359,7 @@ public class Graphics3D {
         int zWrite = (zTest != 0 && blendMode != 3 && blendMode != 4 && blendMode != 5) ? 1 : 0;
 
         Native3DBridge.drawTriangles(
-            Address.ofData(IDENTITY_Q16),
+            Address.fromInt(0),
             Address.ofData(posQ16), vCount,
             uvQ16 != null ? Address.ofData(uvQ16) : Address.fromInt(0),
             Address.ofData(colArgb),

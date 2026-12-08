@@ -13,7 +13,7 @@ namespace {
 
 constexpr int32_t Q16_ONE = 1 << 16;
 constexpr int32_t RCP_LUT_SIZE = 512;
-constexpr int32_t VCACHE_SIZE = 2048;
+constexpr int32_t VCACHE_SIZE = 4096;
 
 uint32_t g_rcp_q20[RCP_LUT_SIZE];
 uint16_t g_inv_q15[256];
@@ -64,11 +64,36 @@ inline int32_t mul_rcp20(int64_t diff, uint32_t inv20) {
     return static_cast<int32_t>((diff * static_cast<int64_t>(inv20)) >> 20);
 }
 
-inline int32_t div_step_q20(int64_t diff, int32_t denom, uint32_t inv20) {
-    if (denom < RCP_LUT_SIZE) {
-        return mul_rcp20(diff, inv20);
+/* Returns floor(2^(61 - lz) / d) (~30-bit accuracy via CLZ + LUT + 2 NR steps, zero division) */
+static inline uint32_t rcp_q30(uint32_t d, int &out_lz) {
+    int lz = __builtin_clz(d);
+    out_lz = lz;
+    uint32_t dn31 = d << lz;
+    uint64_t x = static_cast<uint64_t>(g_inv_q15[(dn31 >> 23) - 256u]) << 15;
+    uint64_t two_m = (2ULL << 30) - ((static_cast<uint64_t>(dn31) * x) >> 31);
+    x = (x * two_m) >> 30;
+    two_m = (2ULL << 30) - ((static_cast<uint64_t>(dn31) * x) >> 31);
+    x = (x * two_m) >> 30;
+    return static_cast<uint32_t>(x);
+}
+
+/* Computes (num << extra_sh) / d using inv_q30 = rcp_q30(d, lz) with zero 64-bit divisions. */
+static inline int64_t mul_rcp_q30_sh_s64(int64_t num, int extra_sh, uint32_t inv_q30, int lz) {
+    bool neg = (num < 0);
+    uint64_t u = neg ? static_cast<uint64_t>(-num) : static_cast<uint64_t>(num);
+    int rsh = 61 - lz - extra_sh;
+    uint64_t q;
+    if (u < (1ULL << 33)) {
+        q = (u * inv_q30) >> rsh;
+    } else {
+        uint64_t hi = u >> 32;
+        uint64_t lo = u & 0xFFFFFFFFULL;
+        uint64_t inv = inv_q30;
+        int rsh_hi = rsh - 32;
+        uint64_t term_hi = (rsh_hi >= 0) ? ((hi * inv) >> rsh_hi) : ((hi * inv) << (-rsh_hi));
+        q = term_hi + ((lo * inv) >> rsh);
     }
-    return static_cast<int32_t>(diff / denom);
+    return neg ? -static_cast<int64_t>(q) : static_cast<int64_t>(q);
 }
 
 struct Vec4 {
@@ -92,6 +117,7 @@ struct ScreenVert {
     int32_t v_q16;
     uint8_t r, g, b;
     uint8_t clipped;
+    uint8_t outcode;
 };
 
 struct EdgeDDA {
@@ -194,28 +220,44 @@ inline int32_t ceil_pixel_center_q16(int64_t x_q16) {
 
 inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
                       int32_t dy_q4, int32_t y_first, bool has_tex, bool persp, bool need_rgb) {
-    uint32_t inv = (dy_q4 < RCP_LUT_SIZE) ? g_rcp_q20[dy_q4] : 0u;
-    if (dy_q4 < RCP_LUT_SIZE) {
+    uint32_t inv = 0u;
+    uint32_t inv_q30 = 0u;
+    int inv_lz = 0;
+    const bool small = (dy_q4 < RCP_LUT_SIZE);
+    if (small) {
+        inv = g_rcp_q20[dy_q4];
         e.dx = (static_cast<int64_t>(b.sx_q4 - a.sx_q4) * static_cast<int64_t>(inv)) >> 4;
         e.dz = static_cast<int32_t>((static_cast<int64_t>(b.z16 - a.z16) * static_cast<int64_t>(inv)) >> 8);
     } else {
-        e.dx = (static_cast<int64_t>(b.sx_q4 - a.sx_q4) << 16) / dy_q4;
-        e.dz = static_cast<int32_t>((static_cast<int64_t>(b.z16 - a.z16) << 12) / dy_q4);
+        inv_q30 = rcp_q30(static_cast<uint32_t>(dy_q4), inv_lz);
+        e.dx = mul_rcp_q30_sh_s64(static_cast<int64_t>(b.sx_q4 - a.sx_q4), 16, inv_q30, inv_lz);
+        e.dz = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(b.z16 - a.z16), 12, inv_q30, inv_lz));
     }
     int64_t pre_q4 = (static_cast<int64_t>(y_first) << 4) + 8LL - static_cast<int64_t>(a.sy_q4);
     e.x = (static_cast<int64_t>(a.sx_q4) << 12) + ((e.dx * pre_q4) >> 4);
     e.z = (a.z16 << 8) + static_cast<int32_t>((static_cast<int64_t>(e.dz) * pre_q4) >> 4);
     if (persp) {
-        e.duq = div_step64_q20((b.uq - a.uq) << 4, dy_q4, inv);
-        e.dvq = div_step64_q20((b.vq - a.vq) << 4, dy_q4, inv);
-        e.dq24 = div_step_q20((static_cast<int64_t>(b.q24) - static_cast<int64_t>(a.q24)) << 4, dy_q4, inv);
+        if (small) {
+            e.duq = div_step64_q20((b.uq - a.uq) << 4, dy_q4, inv);
+            e.dvq = div_step64_q20((b.vq - a.vq) << 4, dy_q4, inv);
+            e.dq24 = mul_rcp20((static_cast<int64_t>(b.q24) - static_cast<int64_t>(a.q24)) << 4, inv);
+        } else {
+            e.duq = mul_rcp_q30_sh_s64(b.uq - a.uq, 4, inv_q30, inv_lz);
+            e.dvq = mul_rcp_q30_sh_s64(b.vq - a.vq, 4, inv_q30, inv_lz);
+            e.dq24 = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(b.q24) - static_cast<int64_t>(a.q24), 4, inv_q30, inv_lz));
+        }
         e.uq = a.uq + ((e.duq * pre_q4) >> 4);
         e.vq = a.vq + ((e.dvq * pre_q4) >> 4);
         e.q24 = a.q24 + static_cast<int32_t>((static_cast<int64_t>(e.dq24) * pre_q4) >> 4);
         e.u = e.v = e.du = e.dv = 0;
     } else if (has_tex) {
-        e.du = div_step_q20((static_cast<int64_t>(b.u_q16) - static_cast<int64_t>(a.u_q16)) << 4, dy_q4, inv);
-        e.dv = div_step_q20((static_cast<int64_t>(b.v_q16) - static_cast<int64_t>(a.v_q16)) << 4, dy_q4, inv);
+        if (small) {
+            e.du = mul_rcp20((static_cast<int64_t>(b.u_q16) - static_cast<int64_t>(a.u_q16)) << 4, inv);
+            e.dv = mul_rcp20((static_cast<int64_t>(b.v_q16) - static_cast<int64_t>(a.v_q16)) << 4, inv);
+        } else {
+            e.du = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(b.u_q16) - static_cast<int64_t>(a.u_q16), 4, inv_q30, inv_lz));
+            e.dv = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(b.v_q16) - static_cast<int64_t>(a.v_q16), 4, inv_q30, inv_lz));
+        }
         e.u = a.u_q16 + static_cast<int32_t>((static_cast<int64_t>(e.du) * pre_q4) >> 4);
         e.v = a.v_q16 + static_cast<int32_t>((static_cast<int64_t>(e.dv) * pre_q4) >> 4);
         e.uq = e.vq = e.duq = e.dvq = 0;
@@ -226,14 +268,14 @@ inline void edge_init(EdgeDDA &e, const ScreenVert &a, const ScreenVert &b,
         e.q24 = e.dq24 = 0;
     }
     if (need_rgb) {
-        if (dy_q4 < RCP_LUT_SIZE) {
+        if (small) {
             e.dr = static_cast<int32_t>(static_cast<int64_t>(static_cast<int32_t>(b.r) - a.r) * static_cast<int64_t>(inv));
             e.dg = static_cast<int32_t>(static_cast<int64_t>(static_cast<int32_t>(b.g) - a.g) * static_cast<int64_t>(inv));
             e.db = static_cast<int32_t>(static_cast<int64_t>(static_cast<int32_t>(b.b) - a.b) * static_cast<int64_t>(inv));
         } else {
-            e.dr = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.r) - a.r) << 20) / dy_q4);
-            e.dg = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.g) - a.g) << 20) / dy_q4);
-            e.db = static_cast<int32_t>((static_cast<int64_t>(static_cast<int32_t>(b.b) - a.b) << 20) / dy_q4);
+            e.dr = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(static_cast<int32_t>(b.r) - a.r), 20, inv_q30, inv_lz));
+            e.dg = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(static_cast<int32_t>(b.g) - a.g), 20, inv_q30, inv_lz));
+            e.db = static_cast<int32_t>(mul_rcp_q30_sh_s64(static_cast<int64_t>(static_cast<int32_t>(b.b) - a.b), 20, inv_q30, inv_lz));
         }
         e.r = (static_cast<int32_t>(a.r) << 16) + static_cast<int32_t>((static_cast<int64_t>(e.dr) * pre_q4) >> 4);
         e.g = (static_cast<int32_t>(a.g) << 16) + static_cast<int32_t>((static_cast<int64_t>(e.dg) * pre_q4) >> 4);
@@ -306,70 +348,127 @@ struct RasterParams {
     int32_t fast_path; /* 0=general, 1..7=PoT repeat, 8=PoT clamp opaque ZRW, 9=PoT clamp alpha ZRW */
 };
 
+static inline uint16_t swar_modulate_565(uint16_t tc, uint32_t scale5) {
+    uint32_t grb = (static_cast<uint32_t>(tc) | (static_cast<uint32_t>(tc) << 16)) & 0x07E0F81Fu;
+    uint32_t res = ((grb * scale5) >> 5) & 0x07E0F81Fu;
+    return static_cast<uint16_t>(res | (res >> 16));
+}
+
+static inline void draw_pot_opaque_zrw(
+    const uint16_t *tex_px, uint32_t w_mask, uint32_t v_rshift, uint32_t h_mask_sh,
+    uint16_t *fp, uint16_t *zp, int32_t count,
+    int32_t cur_z, int32_t dz, int32_t cur_u, int32_t du, int32_t cur_v, int32_t dv) {
+    if (cur_z < 0) cur_z = 0;
+    if (((reinterpret_cast<uintptr_t>(fp) ^ reinterpret_cast<uintptr_t>(zp)) & 2u) == 0u) {
+        if (count > 0 && (reinterpret_cast<uintptr_t>(fp) & 2u)) {
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+            if (zval <= *zp) {
+                uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                              (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                *fp = tex_px[ti];
+                *zp = zval;
+            }
+            fp++; zp++;
+            cur_z += dz; cur_u += du; cur_v += dv;
+            count--;
+        }
+        while (count >= 2) {
+            uint32_t zpair = *reinterpret_cast<const uint32_t *>(zp);
+            int32_t next_z = cur_z + dz;
+            uint16_t z0 = static_cast<uint16_t>(cur_z >> 8);
+            uint16_t z1 = static_cast<uint16_t>(next_z >> 8);
+            uint32_t zb0 = zpair & 0xFFFFu;
+            uint32_t zb1 = zpair >> 16;
+            uint32_t u1 = static_cast<uint32_t>(cur_u + du);
+            uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
+            if (z0 <= zb0) {
+                uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                               (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                uint16_t c0 = tex_px[ti0];
+                if (z1 <= zb1) {
+                    uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+                    uint32_t c1 = tex_px[ti1];
+                    *reinterpret_cast<uint32_t *>(fp) = static_cast<uint32_t>(c0) | (c1 << 16);
+                    *reinterpret_cast<uint32_t *>(zp) = static_cast<uint32_t>(z0) | (static_cast<uint32_t>(z1) << 16);
+                } else {
+                    fp[0] = c0;
+                    zp[0] = z0;
+                }
+            } else if (z1 <= zb1) {
+                uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+                fp[1] = tex_px[ti1];
+                zp[1] = z1;
+            }
+            fp += 2; zp += 2;
+            cur_z = next_z + dz;
+            cur_u = static_cast<int32_t>(u1) + du;
+            cur_v = static_cast<int32_t>(v1) + dv;
+            count -= 2;
+        }
+    }
+    while (count--) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            *fp = tex_px[ti];
+            *zp = zval;
+        }
+        fp++; zp++;
+        cur_z += dz; cur_u += du; cur_v += dv;
+    }
+}
+
 inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
                               int32_t x_start, int32_t count,
                               int32_t cur_z, int32_t dz,
                               int32_t cur_u, int32_t du, int32_t cur_v, int32_t dv,
-                              bool flat_rgb, int32_t cur_r, int32_t dr,
+                              bool flat_rgb, bool gray_rgb, int32_t cur_r, int32_t dr,
                               int32_t cur_g, int32_t dg, int32_t cur_b, int32_t db) {
     if (count <= 0) return;
+
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - rp.w_shift);
+    const uint32_t h_mask_sh = rp.h_mask << rp.w_shift;
 
     if (rp.fast_path == 3) {
         /* PoT opaque texture, no Z-test, no Z-write (e.g. skybox): 32-bit write coalescing */
         const uint16_t *tex_px = rp.tex_px;
         const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
 
         uint16_t *p = fb_row + x_start;
         if (count > 0 && (reinterpret_cast<uintptr_t>(p) & 2u)) {
-            uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-            uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-            *p++ = tex_px[(ty << w_shift) | tx];
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            *p++ = tex_px[ti];
             cur_u += du; cur_v += dv;
             count--;
         }
         uint32_t *p32 = reinterpret_cast<uint32_t *>(p);
         while (count >= 2) {
-            uint32_t tx0 = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-            uint32_t ty0 = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-            uint32_t c0 = tex_px[(ty0 << w_shift) | tx0];
-            cur_u += du; cur_v += dv;
-            uint32_t tx1 = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-            uint32_t ty1 = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-            uint32_t c1 = tex_px[(ty1 << w_shift) | tx1];
-            cur_u += du; cur_v += dv;
+            uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                           (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            uint32_t u1 = static_cast<uint32_t>(cur_u + du);
+            uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
+            uint32_t c0 = tex_px[ti0];
+            uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+            uint32_t c1 = tex_px[ti1];
             *p32++ = c0 | (c1 << 16);
+            cur_u = static_cast<int32_t>(u1) + du;
+            cur_v = static_cast<int32_t>(v1) + dv;
             count -= 2;
         }
         if (count > 0) {
-            uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-            uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-            *reinterpret_cast<uint16_t *>(p32) = tex_px[(ty << w_shift) | tx];
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            *reinterpret_cast<uint16_t *>(p32) = tex_px[ti];
         }
         return;
     }
 
     if (rp.fast_path == 1 && zb_row) {
-        /* PoT opaque texture, Z-test + Z-write */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
-        uint16_t *fp = fb_row + x_start;
-        uint16_t *zp = zb_row + x_start;
-        if (cur_z < 0) cur_z = 0;
-        while (count--) {
-            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
-            if (zval <= *zp) {
-                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                *fp = tex_px[(ty << w_shift) | tx];
-                *zp = zval;
-            }
-            fp++; zp++;
-            cur_z += dz; cur_u += du; cur_v += dv;
-        }
+        draw_pot_opaque_zrw(rp.tex_px, rp.w_mask, v_rshift, h_mask_sh,
+                            fb_row + x_start, zb_row + x_start, count,
+                            cur_z, dz, cur_u, du, cur_v, dv);
         return;
     }
 
@@ -482,8 +581,6 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
         /* PoT opaque texture + MODULATE (Gouraud or flat), Z-test ON, Z-write ON */
         const uint16_t *tex_px = rp.tex_px;
         const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
         if (flat_rgb) {
@@ -491,12 +588,16 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
             uint32_t cg = static_cast<uint32_t>(cur_g < 0 ? 0 : (cur_g > 65280 ? 255 : (cur_g >> 8)));
             uint32_t cb = static_cast<uint32_t>(cur_b < 0 ? 0 : (cur_b > 65280 ? 255 : (cur_b >> 8)));
             if ((cr & cg & cb) >= 255u) {
+                draw_pot_opaque_zrw(tex_px, w_mask, v_rshift, h_mask_sh,
+                                    fp, zp, count, cur_z, dz, cur_u, du, cur_v, dv);
+            } else if (gray_rgb) {
+                uint32_t s5 = (cr + 4u) >> 3;
                 while (count--) {
                     uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
                     if (zval <= *zp) {
-                        uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                        uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                        *fp = tex_px[(ty << w_shift) | tx];
+                        uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                      (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                        *fp = swar_modulate_565(tex_px[ti], s5);
                         *zp = zval;
                     }
                     fp++; zp++;
@@ -506,9 +607,9 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                 while (count--) {
                     uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
                     if (zval <= *zp) {
-                        uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                        uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                        uint16_t tc = tex_px[(ty << w_shift) | tx];
+                        uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                      (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                        uint16_t tc = tex_px[ti];
                         uint32_t r = (((tc >> 11) & 0x1Fu) * cr) >> 8;
                         uint32_t g = (((tc >> 5) & 0x3Fu) * cg) >> 8;
                         uint32_t b = ((tc & 0x1Fu) * cb) >> 8;
@@ -521,12 +622,57 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
             }
             return;
         }
+        int32_t last_i = count - 1;
+        uint32_t ur0 = static_cast<uint32_t>(cur_r);
+        uint32_t ur1 = static_cast<uint32_t>(cur_r + dr * last_i);
+        if (gray_rgb && (ur0 | ur1) <= 65535u) {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint32_t s5 = static_cast<uint32_t>(cur_r + 1024) >> 11;
+                    *fp = swar_modulate_565(tex_px[ti], s5);
+                    *zp = zval;
+                }
+                fp++; zp++;
+                cur_z += dz; cur_u += du; cur_v += dv;
+                cur_r += dr;
+            }
+            return;
+        }
+        uint32_t ug0 = static_cast<uint32_t>(cur_g);
+        uint32_t ug1 = static_cast<uint32_t>(cur_g + dg * last_i);
+        uint32_t ub0 = static_cast<uint32_t>(cur_b);
+        uint32_t ub1 = static_cast<uint32_t>(cur_b + db * last_i);
+        if ((ur0 | ur1 | ug0 | ug1 | ub0 | ub1) <= 65535u) {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint16_t tc = tex_px[ti];
+                    uint32_t cr = static_cast<uint32_t>(cur_r) >> 8;
+                    uint32_t cg = static_cast<uint32_t>(cur_g) >> 8;
+                    uint32_t cb = static_cast<uint32_t>(cur_b) >> 8;
+                    uint32_t r = (((tc >> 11) & 0x1Fu) * cr) >> 8;
+                    uint32_t g = (((tc >> 5) & 0x3Fu) * cg) >> 8;
+                    uint32_t b = ((tc & 0x1Fu) * cb) >> 8;
+                    *fp = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                    *zp = zval;
+                }
+                fp++; zp++;
+                cur_z += dz; cur_u += du; cur_v += dv;
+                cur_r += dr; cur_g += dg; cur_b += db;
+            }
+            return;
+        }
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
-                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                uint16_t tc = tex_px[(ty << w_shift) | tx];
+                uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                              (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                uint16_t tc = tex_px[ti];
                 uint32_t cr = static_cast<uint32_t>(cur_r >> 8);
                 if (cr > 255u) cr = (cur_r < 0) ? 0u : 255u;
                 uint32_t cg = static_cast<uint32_t>(cur_g >> 8);
@@ -834,7 +980,19 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
     }
 }
 
-inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, const EdgeDDA &ea, const EdgeDDA &eb) {
+struct TriGrads {
+    int64_t duq, dvq;
+    int32_t dz;
+    int32_t du, dv;
+    int32_t dq24;
+    int32_t dr, dg, db;
+    bool flat_rgb;
+    bool gray_rgb;
+    bool valid;
+};
+
+inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
+                        const TriGrads &tg, const EdgeDDA &ea, const EdgeDDA &eb) {
     const EdgeDDA *L = &ea;
     const EdgeDDA *R = &eb;
     if (L->x > R->x) {
@@ -851,10 +1009,7 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, 
     uint16_t *fb_row = rp.dst->rgb565 + static_cast<size_t>(y) * static_cast<size_t>(rp.dst->width);
     uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
 
-    int64_t span_q16 = R->x - L->x;
-    int32_t span_q4 = (span_q16 >= 4096LL) ? static_cast<int32_t>((span_q16 + 2048LL) >> 12) : 0;
-
-    if (rem == 1 || span_q4 <= 0) {
+    if (rem == 1) {
         int32_t cur_z = L->z;
         int32_t cur_r = rp.need_rgb ? (L->r >> 8) : 65280;
         int32_t cur_g = rp.need_rgb ? (L->g >> 8) : 65280;
@@ -869,46 +1024,93 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, 
                 cur_v = L->v;
             }
         }
-        draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, cur_z, 0, cur_u, 0, cur_v, 0,
-                          true, cur_r, 0, cur_g, 0, cur_b, 0);
+        draw_affine_chunk(rp, fb_row, zb_row, x_start, 1, cur_z, 0, cur_u, 0, cur_v, 0,
+                          true, tg.gray_rgb, cur_r, 0, cur_g, 0, cur_b, 0);
         return;
     }
 
-    uint32_t inv_s = (span_q4 < RCP_LUT_SIZE) ? g_rcp_q20[span_q4] : 0u;
     int64_t pre_x_q4 = (((static_cast<int64_t>(x_start) << 16) + 32768LL) - L->x) >> 12;
     if (pre_x_q4 < 0) pre_x_q4 = 0;
 
-    int32_t dz = (rp.fast_path == 3) ? 0 : div_step_q20((static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z)) << 4, span_q4, inv_s);
-    int32_t cur_z = L->z + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dz) * pre_x_q4) >> 4) : 0);
+    int32_t dz, dr, dg, db, du, dv, dq24;
+    int64_t duq, dvq;
+    bool flat_rgb;
+    const bool gray_rgb = tg.gray_rgb;
 
-    bool flat_rgb = !rp.need_rgb || (L->r == R->r && L->g == R->g && L->b == R->b);
-    int32_t dr = flat_rgb ? 0 : div_step_q20(((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8) << 4, span_q4, inv_s);
-    int32_t dg = flat_rgb ? 0 : div_step_q20(((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8) << 4, span_q4, inv_s);
-    int32_t db = flat_rgb ? 0 : div_step_q20(((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8) << 4, span_q4, inv_s);
+    if (tg.valid) {
+        dz = tg.dz;
+        flat_rgb = tg.flat_rgb;
+        dr = tg.dr; dg = tg.dg; db = tg.db;
+        du = tg.du; dv = tg.dv;
+        duq = tg.duq; dvq = tg.dvq; dq24 = tg.dq24;
+    } else {
+        int64_t span_q16 = R->x - L->x;
+        int32_t span_q4 = (span_q16 >= 4096LL) ? static_cast<int32_t>((span_q16 + 2048LL) >> 12) : 0;
+        if (span_q4 <= 0) {
+            int32_t cur_r = rp.need_rgb ? (L->r >> 8) : 65280;
+            int32_t cur_g = rp.need_rgb ? (L->g >> 8) : 65280;
+            int32_t cur_b = rp.need_rgb ? (L->b >> 8) : 65280;
+            int32_t cur_u = 0, cur_v = 0;
+            if (rp.has_tex) {
+                if (persp_shift != 0) eval_persp_uv(L->uq, L->vq, L->q24, cur_u, cur_v);
+                else { cur_u = L->u; cur_v = L->v; }
+            }
+            draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, L->z, 0, cur_u, 0, cur_v, 0,
+                              true, gray_rgb, cur_r, 0, cur_g, 0, cur_b, 0);
+            return;
+        }
+        uint32_t inv_s = 0u, inv_q30 = 0u;
+        int inv_lz = 0;
+        const bool small_s = (span_q4 < RCP_LUT_SIZE);
+        if (small_s) inv_s = g_rcp_q20[span_q4];
+        else inv_q30 = rcp_q30(static_cast<uint32_t>(span_q4), inv_lz);
+
+        auto fstep32 = [&](int64_t diff) -> int32_t {
+            return small_s ? mul_rcp20(diff << 4, inv_s)
+                           : static_cast<int32_t>(mul_rcp_q30_sh_s64(diff, 4, inv_q30, inv_lz));
+        };
+        auto fstep64 = [&](int64_t diff) -> int64_t {
+            return small_s ? div_step64_q20(diff << 4, span_q4, inv_s)
+                           : mul_rcp_q30_sh_s64(diff, 4, inv_q30, inv_lz);
+        };
+
+        dz = (rp.fast_path == 3) ? 0 : fstep32(static_cast<int64_t>(R->z) - static_cast<int64_t>(L->z));
+        flat_rgb = !rp.need_rgb || (L->r == R->r && L->g == R->g && L->b == R->b);
+        dr = flat_rgb ? 0 : fstep32((static_cast<int64_t>(R->r) - static_cast<int64_t>(L->r)) >> 8);
+        dg = flat_rgb ? 0 : fstep32((static_cast<int64_t>(R->g) - static_cast<int64_t>(L->g)) >> 8);
+        db = flat_rgb ? 0 : fstep32((static_cast<int64_t>(R->b) - static_cast<int64_t>(L->b)) >> 8);
+        if (persp_shift != 0) {
+            duq = fstep64(R->uq - L->uq);
+            dvq = fstep64(R->vq - L->vq);
+            dq24 = fstep32(static_cast<int64_t>(R->q24) - static_cast<int64_t>(L->q24));
+            du = dv = 0;
+        } else if (rp.has_tex) {
+            du = fstep32(static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u));
+            dv = fstep32(static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v));
+            duq = dvq = 0; dq24 = 0;
+        } else {
+            du = dv = 0; duq = dvq = 0; dq24 = 0;
+        }
+    }
+
+    int32_t cur_z = L->z + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dz) * pre_x_q4) >> 4) : 0);
     int32_t cur_r = rp.need_rgb ? ((L->r >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dr) * pre_x_q4) >> 4) : 0)) : 65280;
     int32_t cur_g = rp.need_rgb ? ((L->g >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dg) * pre_x_q4) >> 4) : 0)) : 65280;
     int32_t cur_b = rp.need_rgb ? ((L->b >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(db) * pre_x_q4) >> 4) : 0)) : 65280;
 
     if (persp_shift == 0) {
-        int32_t du = 0;
-        int32_t dv = 0;
         int32_t cur_u = 0;
         int32_t cur_v = 0;
         if (rp.has_tex) {
-            du = div_step_q20((static_cast<int64_t>(R->u) - static_cast<int64_t>(L->u)) << 4, span_q4, inv_s);
-            dv = div_step_q20((static_cast<int64_t>(R->v) - static_cast<int64_t>(L->v)) << 4, span_q4, inv_s);
             cur_u = L->u + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(du) * pre_x_q4) >> 4) : 0);
             cur_v = L->v + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dv) * pre_x_q4) >> 4) : 0);
         }
         draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, cur_z, dz, cur_u, du, cur_v, dv,
-                          flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+                          flat_rgb, gray_rgb, cur_r, dr, cur_g, dg, cur_b, db);
         return;
     }
 
     /* Quake-style 16/32-pixel perspective-correct subspans (division-free via CLZ + Newton-Raphson) */
-    int64_t duq = div_step64_q20((R->uq - L->uq) << 4, span_q4, inv_s);
-    int64_t dvq = div_step64_q20((R->vq - L->vq) << 4, span_q4, inv_s);
-    int32_t dq24 = div_step_q20((static_cast<int64_t>(R->q24) - static_cast<int64_t>(L->q24)) << 4, span_q4, inv_s);
     int64_t cur_uq = L->uq + ((pre_x_q4 > 0) ? ((duq * pre_x_q4) >> 4) : 0);
     int64_t cur_vq = L->vq + ((pre_x_q4 > 0) ? ((dvq * pre_x_q4) >> 4) : 0);
     int32_t cur_q24 = L->q24 + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dq24) * pre_x_q4) >> 4) : 0);
@@ -932,7 +1134,7 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, 
         int32_t du_sub = (du_diff >= 0) ? (du_diff >> persp_shift) : -((-du_diff) >> persp_shift);
         int32_t dv_sub = (dv_diff >= 0) ? (dv_diff >> persp_shift) : -((-dv_diff) >> persp_shift);
         draw_affine_chunk(rp, fb_row, zb_row, x, step, cur_z, dz, u0, du_sub, v0, dv_sub,
-                          flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+                          flat_rgb, gray_rgb, cur_r, dr, cur_g, dg, cur_b, db);
         u0 = u1;
         v0 = v1;
         x += step;
@@ -940,8 +1142,10 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, 
         cur_z += dz << persp_shift;
         if (!flat_rgb) {
             cur_r += dr << persp_shift;
-            cur_g += dg << persp_shift;
-            cur_b += db << persp_shift;
+            if (!gray_rgb) {
+                cur_g += dg << persp_shift;
+                cur_b += db << persp_shift;
+            }
         }
     }
     if (rem > 0) {
@@ -954,7 +1158,7 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift, 
         int32_t du_sub = mul_rcp20(static_cast<int64_t>(u1) - static_cast<int64_t>(u0), inv_rem);
         int32_t dv_sub = mul_rcp20(static_cast<int64_t>(v1) - static_cast<int64_t>(v0), inv_rem);
         draw_affine_chunk(rp, fb_row, zb_row, x, rem, cur_z, dz, u0, du_sub, v0, dv_sub,
-                          flat_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+                          flat_rgb, gray_rgb, cur_r, dr, cur_g, dg, cur_b, db);
     }
 }
 
@@ -1029,6 +1233,72 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
         v2.vq = (static_cast<int64_t>(v2.v_q16) * q2) >> 8;
     }
 
+    TriGrads tg;
+    tg.flat_rgb = !rp.need_rgb ||
+                  (v0.r == v1.r && v1.r == v2.r &&
+                   v0.g == v1.g && v1.g == v2.g &&
+                   v0.b == v1.b && v1.b == v2.b);
+    tg.gray_rgb = (!rp.need_rgb) ||
+                  (v0.r == v0.g && v0.r == v0.b &&
+                   v1.r == v1.g && v1.r == v1.b &&
+                   v2.r == v2.g && v2.r == v2.b);
+    tg.dz = tg.du = tg.dv = tg.dq24 = tg.dr = tg.dg = tg.db = 0;
+    tg.duq = tg.dvq = 0;
+    tg.valid = false;
+
+    int64_t dx1 = static_cast<int64_t>(v1.sx_q4) - v0.sx_q4;
+    int64_t dy1 = static_cast<int64_t>(v1.sy_q4) - v0.sy_q4;
+    int64_t dx2 = static_cast<int64_t>(v2.sx_q4) - v0.sx_q4;
+    int64_t dy2 = static_cast<int64_t>(v2.sy_q4) - v0.sy_q4;
+    int64_t area_q8 = dx1 * dy2 - dx2 * dy1;
+    int64_t abs_area = (area_q8 >= 0) ? area_q8 : -area_q8;
+
+    if (abs_area >= 64LL && abs_area <= 0x3FFFFFFFLL) {
+        int a_lz;
+        uint32_t inv_a = rcp_q30(static_cast<uint32_t>(abs_area), a_lz);
+        int64_t s = (area_q8 > 0) ? 1LL : -1LL;
+        int64_t dy1s = dy1 * s;
+        int64_t dy2s = dy2 * s;
+        if (rp.fast_path != 3) {
+            int64_t num_z = static_cast<int64_t>(v1.z16 - v0.z16) * dy2s -
+                            static_cast<int64_t>(v2.z16 - v0.z16) * dy1s;
+            tg.dz = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_z, 12, inv_a, a_lz));
+        }
+        if (persp) {
+            int64_t num_uq = (v1.uq - v0.uq) * dy2s - (v2.uq - v0.uq) * dy1s;
+            int64_t num_vq = (v1.vq - v0.vq) * dy2s - (v2.vq - v0.vq) * dy1s;
+            int64_t num_q = static_cast<int64_t>(v1.q24 - v0.q24) * dy2s -
+                            static_cast<int64_t>(v2.q24 - v0.q24) * dy1s;
+            tg.duq = mul_rcp_q30_sh_s64(num_uq, 4, inv_a, a_lz);
+            tg.dvq = mul_rcp_q30_sh_s64(num_vq, 4, inv_a, a_lz);
+            tg.dq24 = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_q, 4, inv_a, a_lz));
+        } else if (rp.has_tex) {
+            int64_t num_u = static_cast<int64_t>(v1.u_q16 - v0.u_q16) * dy2s -
+                            static_cast<int64_t>(v2.u_q16 - v0.u_q16) * dy1s;
+            int64_t num_v = static_cast<int64_t>(v1.v_q16 - v0.v_q16) * dy2s -
+                            static_cast<int64_t>(v2.v_q16 - v0.v_q16) * dy1s;
+            tg.du = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_u, 4, inv_a, a_lz));
+            tg.dv = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_v, 4, inv_a, a_lz));
+        }
+        if (!tg.flat_rgb) {
+            int64_t num_r = static_cast<int64_t>(static_cast<int32_t>(v1.r) - v0.r) * dy2s -
+                            static_cast<int64_t>(static_cast<int32_t>(v2.r) - v0.r) * dy1s;
+            tg.dr = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_r, 12, inv_a, a_lz));
+            if (tg.gray_rgb) {
+                tg.dg = tg.dr;
+                tg.db = tg.dr;
+            } else {
+                int64_t num_g = static_cast<int64_t>(static_cast<int32_t>(v1.g) - v0.g) * dy2s -
+                                static_cast<int64_t>(static_cast<int32_t>(v2.g) - v0.g) * dy1s;
+                int64_t num_b = static_cast<int64_t>(static_cast<int32_t>(v1.b) - v0.b) * dy2s -
+                                static_cast<int64_t>(static_cast<int32_t>(v2.b) - v0.b) * dy1s;
+                tg.dg = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_g, 12, inv_a, a_lz));
+                tg.db = static_cast<int32_t>(mul_rcp_q30_sh_s64(num_b, 12, inv_a, a_lz));
+            }
+        }
+        tg.valid = true;
+    }
+
     EdgeDDA long_edge;
     edge_init(long_edge, v0, v2, total_h_q4, y_start, rp.has_tex, persp, rp.need_rgb);
 
@@ -1041,7 +1311,7 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
         EdgeDDA upper_edge;
         edge_init(upper_edge, v0, v1, h1_q4, y_start, rp.has_tex, persp, rp.need_rgb);
         for (int32_t y = y_start; y < y_hi_end; y++) {
-            raster_span(rp, y, persp_shift, long_edge, upper_edge);
+            raster_span(rp, y, persp_shift, tg, long_edge, upper_edge);
             edge_step(long_edge, rp.has_tex, persp, rp.need_rgb);
             edge_step(upper_edge, rp.has_tex, persp, rp.need_rgb);
         }
@@ -1057,7 +1327,7 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
             edge_advance(long_edge, adv, rp.has_tex, persp, rp.need_rgb);
         }
         for (int32_t y = y_lo_start; y < y_end; y++) {
-            raster_span(rp, y, persp_shift, long_edge, lower_edge);
+            raster_span(rp, y, persp_shift, tg, long_edge, lower_edge);
             edge_step(long_edge, rp.has_tex, persp, rp.need_rgb);
             edge_step(lower_edge, rp.has_tex, persp, rp.need_rgb);
         }
@@ -1066,13 +1336,13 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
 
 struct TransformCtx {
     const int32_t *mvp;
-    const int32_t *model_q16;
     const int32_t *pos;
     const int32_t *uv;
     const uint32_t *col;
     const int16_t *nrm;
     int32_t half_w, half_h;
     int32_t cx, cy;
+    int32_t cx0_q4, cx1_q4, cy0_q4, cy1_q4;
     int32_t tex_w, tex_h;
     int64_t w_near;
     bool has_uv;
@@ -1090,9 +1360,8 @@ inline void project_clip_to_screen(const TransformCtx &tc, Vec4 c, ScreenVert &s
     while (c.w > 0x3FFFFFFFLL) {
         c.x >>= 1; c.y >>= 1; c.z >>= 1; c.w >>= 1;
     }
-    uint32_t cw = static_cast<uint32_t>(c.w);
-    int lz = __builtin_clz(cw);
-    uint32_t inv_w = static_cast<uint32_t>((1ULL << (61 - lz)) / cw);
+    int lz;
+    uint32_t inv_w = rcp_q30(static_cast<uint32_t>(c.w), lz);
     int rshift = 45 - lz;
 
     int64_t ndc_x = (c.x * static_cast<int64_t>(inv_w)) >> rshift;
@@ -1111,6 +1380,13 @@ inline void project_clip_to_screen(const TransformCtx &tc, Vec4 c, ScreenVert &s
     if (depth > 65519) depth = 65519;
     sv.z16 = static_cast<int32_t>(depth);
     sv.clipped = 0;
+
+    uint8_t oc = 0u;
+    if (sv.sx_q4 < tc.cx0_q4) oc |= 1u;
+    else if (sv.sx_q4 >= tc.cx1_q4) oc |= 2u;
+    if (sv.sy_q4 < tc.cy0_q4) oc |= 4u;
+    else if (sv.sy_q4 >= tc.cy1_q4) oc |= 8u;
+    sv.outcode = oc;
 }
 
 inline void fill_vert_attrs(const TransformCtx &tc, uint16_t vi,
@@ -1137,14 +1413,10 @@ inline void fill_vert_attrs(const TransformCtx &tc, uint16_t vi,
             int32_t nx = static_cast<int32_t>(np[0]);
             int32_t ny = static_cast<int32_t>(np[1]);
             int32_t nz = static_cast<int32_t>(np[2]);
-            if (tc.model_q16) {
-                const int32_t *mm = tc.model_q16;
-                int32_t wx = static_cast<int32_t>((static_cast<int64_t>(mm[0]) * nx + static_cast<int64_t>(mm[4]) * ny + static_cast<int64_t>(mm[8]) * nz) >> 16);
-                int32_t wy = static_cast<int32_t>((static_cast<int64_t>(mm[1]) * nx + static_cast<int64_t>(mm[5]) * ny + static_cast<int64_t>(mm[9]) * nz) >> 16);
-                int32_t wz = static_cast<int32_t>((static_cast<int64_t>(mm[2]) * nx + static_cast<int64_t>(mm[6]) * ny + static_cast<int64_t>(mm[10]) * nz) >> 16);
-                nx = wx; ny = wy; nz = wz;
-            }
-            int32_t dot = (nx * tc.ldx + ny * tc.ldy + nz * tc.ldz) >> 20;
+            int32_t dot = static_cast<int32_t>(
+                (static_cast<int64_t>(nx) * tc.ldx +
+                 static_cast<int64_t>(ny) * tc.ldy +
+                 static_cast<int64_t>(nz) * tc.ldz) >> 20);
             if (dot < 0) dot = 0;
             if (dot > 255) dot = 255;
             int32_t lr = tc.ar + ((tc.dr * dot) >> 8);
@@ -1169,6 +1441,7 @@ inline ScreenVert transform_vertex(const TransformCtx &tc, uint16_t vi) {
     Vec4 c = mat4_xform(tc.mvp, p[0], p[1], p[2]);
     if (c.w < tc.w_near) {
         sv.clipped = 1;
+        sv.outcode = 0u;
         sv.w = sv.uq = sv.vq = 0;
         sv.q24 = 0;
         sv.sx_q4 = sv.sy_q4 = sv.z16 = sv.u_q16 = sv.v_q16 = 0;
@@ -1260,6 +1533,209 @@ void clip_and_raster_near(const TransformCtx &tc, const RasterParams &rp,
     emit_screen_triangle(rp, cy0, cy1, cx0, cx1, cull_mode, sv[0], sv[1], sv[2]);
     if (out_cnt == 4) {
         emit_screen_triangle(rp, cy0, cy1, cx0, cx1, cull_mode, sv[0], sv[2], sv[3]);
+    }
+}
+
+static inline uint32_t isqrt64(uint64_t n) {
+    if (n == 0u) return 0u;
+    int32_t shift = (63 - __builtin_clzll(n)) & ~1;
+    uint64_t bit = 1ULL << shift;
+    uint64_t res = 0u;
+    while (bit != 0u) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return static_cast<uint32_t>(res);
+}
+
+/* Angle in [0..65536) = [0..2*PI). Output in Q16.16 [-65536..+65536]. */
+static inline int32_t fast_sin_q16(int32_t angle_65536) {
+    uint16_t a = static_cast<uint16_t>(angle_65536);
+    if (a >= 16384u && a < 49152u) {
+        a = static_cast<uint16_t>(32768u - a);
+    }
+    int32_t t = static_cast<int16_t>(a);
+    int64_t u2 = (static_cast<int64_t>(t) * t) >> 14;
+    int64_t p = -297;
+    p = 5223 + ((p * u2) >> 14);
+    p = -42334 + ((p * u2) >> 14);
+    p = 102944 + ((p * u2) >> 14);
+    return static_cast<int32_t>((p * t) >> 14);
+}
+
+static inline int32_t fast_cos_q16(int32_t angle_65536) {
+    return fast_sin_q16(angle_65536 + 16384);
+}
+
+static inline int32_t shl_s32(int32_t v, int32_t sh) {
+    return static_cast<int32_t>(static_cast<uint32_t>(v) << sh);
+}
+
+static inline void sample_vec3_track(
+    const int16_t *td, int32_t off, int32_t cnt, int32_t frame_q16, int32_t shift_out,
+    int32_t &ox, int32_t &oy, int32_t &oz) {
+    if (cnt <= 0) {
+        ox = oy = oz = 0;
+        return;
+    }
+    const int16_t *p = td + off;
+    int64_t fq = frame_q16;
+    int32_t last = cnt - 1;
+    int64_t klast_q16 = static_cast<int64_t>(static_cast<uint16_t>(p[last * 4])) << 16;
+    if (cnt == 1 || fq >= klast_q16) {
+        ox = shl_s32(p[last * 4 + 1], shift_out);
+        oy = shl_s32(p[last * 4 + 2], shift_out);
+        oz = shl_s32(p[last * 4 + 3], shift_out);
+        return;
+    }
+    int64_t kfirst_q16 = static_cast<int64_t>(static_cast<uint16_t>(p[0])) << 16;
+    if (fq <= kfirst_q16) {
+        ox = shl_s32(p[1], shift_out);
+        oy = shl_s32(p[2], shift_out);
+        oz = shl_s32(p[3], shift_out);
+        return;
+    }
+    for (int32_t i = last - 1; i >= 0; i--) {
+        int32_t k0 = static_cast<int32_t>(static_cast<uint16_t>(p[i * 4]));
+        int64_t k0_q16 = static_cast<int64_t>(k0) << 16;
+        if (k0_q16 > fq) continue;
+        int32_t x0 = p[i * 4 + 1];
+        int32_t y0 = p[i * 4 + 2];
+        int32_t z0 = p[i * 4 + 3];
+        if (k0_q16 == fq) {
+            ox = shl_s32(x0, shift_out);
+            oy = shl_s32(y0, shift_out);
+            oz = shl_s32(z0, shift_out);
+            return;
+        }
+        int32_t k1 = static_cast<int32_t>(static_cast<uint16_t>(p[(i + 1) * 4]));
+        int32_t x1 = p[(i + 1) * 4 + 1];
+        int32_t y1 = p[(i + 1) * 4 + 2];
+        int32_t z1 = p[(i + 1) * 4 + 3];
+        int32_t dk = k1 - k0;
+        if (dk <= 0) {
+            ox = shl_s32(x0, shift_out);
+            oy = shl_s32(y0, shift_out);
+            oz = shl_s32(z0, shift_out);
+            return;
+        }
+        int32_t t_q16 = (dk == 1) ? static_cast<int32_t>(fq - k0_q16)
+                                  : static_cast<int32_t>((fq - k0_q16) / dk);
+        int32_t rsh = 16 - shift_out;
+        ox = shl_s32(x0, shift_out) + static_cast<int32_t>((static_cast<int64_t>(x1 - x0) * t_q16) >> rsh);
+        oy = shl_s32(y0, shift_out) + static_cast<int32_t>((static_cast<int64_t>(y1 - y0) * t_q16) >> rsh);
+        oz = shl_s32(z0, shift_out) + static_cast<int32_t>((static_cast<int64_t>(z1 - z0) * t_q16) >> rsh);
+        return;
+    }
+    ox = oy = oz = 0;
+}
+
+/* Output in 65536 = 2*PI units (raw MTRA 4096 = 2*PI shifted << 4). */
+static inline int32_t sample_roll_track(
+    const int16_t *td, int32_t off, int32_t cnt, int32_t frame_q16) {
+    if (cnt <= 0) return 0;
+    const int16_t *p = td + off;
+    int64_t fq = frame_q16;
+    int32_t last = cnt - 1;
+    int64_t klast_q16 = static_cast<int64_t>(static_cast<uint16_t>(p[last * 2])) << 16;
+    if (cnt == 1 || fq >= klast_q16) {
+        return shl_s32(p[last * 2 + 1], 4);
+    }
+    int64_t kfirst_q16 = static_cast<int64_t>(static_cast<uint16_t>(p[0])) << 16;
+    if (fq <= kfirst_q16) {
+        return shl_s32(p[1], 4);
+    }
+    for (int32_t i = last - 1; i >= 0; i--) {
+        int32_t k0 = static_cast<int32_t>(static_cast<uint16_t>(p[i * 2]));
+        int64_t k0_q16 = static_cast<int64_t>(k0) << 16;
+        if (k0_q16 > fq) continue;
+        int32_t a0 = p[i * 2 + 1];
+        if (k0_q16 == fq) return shl_s32(a0, 4);
+        int32_t k1 = static_cast<int32_t>(static_cast<uint16_t>(p[(i + 1) * 2]));
+        int32_t a1 = p[(i + 1) * 2 + 1];
+        int32_t dk = k1 - k0;
+        if (dk <= 0) return shl_s32(a0, 4);
+        int32_t t_q16 = (dk == 1) ? static_cast<int32_t>(fq - k0_q16)
+                                  : static_cast<int32_t>((fq - k0_q16) / dk);
+        return shl_s32(a0, 4) + static_cast<int32_t>((static_cast<int64_t>(a1 - a0) * t_q16) >> 12);
+    }
+    return 0;
+}
+
+static inline void set_identity_412(int32_t *m) {
+    m[0] = 4096; m[1] = 0;    m[2]  = 0;    m[3]  = 0;
+    m[4] = 0;    m[5] = 4096; m[6]  = 0;    m[7]  = 0;
+    m[8] = 0;    m[9] = 0;    m[10] = 4096; m[11] = 0;
+}
+
+static inline bool is_identity_412(const int32_t *m) {
+    return m[0] == 4096 && m[1] == 0    && m[2]  == 0    && m[3]  == 0
+        && m[4] == 0    && m[5] == 4096 && m[6]  == 0    && m[7]  == 0
+        && m[8] == 0    && m[9] == 0    && m[10] == 4096 && m[11] == 0;
+}
+
+static inline void mul_mat_412(const int32_t *a, const int32_t *b, int32_t *dst) {
+    int64_t a00 = a[0], a01 = a[1], a02 = a[2],  a03 = a[3];
+    int64_t a10 = a[4], a11 = a[5], a12 = a[6],  a13 = a[7];
+    int64_t a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
+    int64_t b00 = b[0], b01 = b[1], b02 = b[2],  b03 = b[3];
+    int64_t b10 = b[4], b11 = b[5], b12 = b[6],  b13 = b[7];
+    int64_t b20 = b[8], b21 = b[9], b22 = b[10], b23 = b[11];
+
+    dst[0]  = static_cast<int32_t>((a00 * b00 + a01 * b10 + a02 * b20) >> 12);
+    dst[1]  = static_cast<int32_t>((a00 * b01 + a01 * b11 + a02 * b21) >> 12);
+    dst[2]  = static_cast<int32_t>((a00 * b02 + a01 * b12 + a02 * b22) >> 12);
+    dst[3]  = static_cast<int32_t>(((a00 * b03 + a01 * b13 + a02 * b23) >> 12) + a03);
+
+    dst[4]  = static_cast<int32_t>((a10 * b00 + a11 * b10 + a12 * b20) >> 12);
+    dst[5]  = static_cast<int32_t>((a10 * b01 + a11 * b11 + a12 * b21) >> 12);
+    dst[6]  = static_cast<int32_t>((a10 * b02 + a11 * b12 + a12 * b22) >> 12);
+    dst[7]  = static_cast<int32_t>(((a10 * b03 + a11 * b13 + a12 * b23) >> 12) + a13);
+
+    dst[8]  = static_cast<int32_t>((a20 * b00 + a21 * b10 + a22 * b20) >> 12);
+    dst[9]  = static_cast<int32_t>((a20 * b01 + a21 * b11 + a22 * b21) >> 12);
+    dst[10] = static_cast<int32_t>((a20 * b02 + a21 * b12 + a22 * b22) >> 12);
+    dst[11] = static_cast<int32_t>(((a20 * b03 + a21 * b13 + a22 * b23) >> 12) + a23);
+}
+
+static inline int32_t clamp_q14(int32_t v) {
+    if (v > 16384) return 16384;
+    if (v < -16384) return -16384;
+    return v;
+}
+
+static inline void flatten_mascot_buf(
+    const int32_t *w, const int16_t *wn, int32_t num_verts,
+    const int32_t *tri_v, int32_t vert_count, int32_t *pos_q16, int16_t *norms_q14) {
+    if (!tri_v || vert_count <= 0 || !pos_q16) return;
+    if (norms_q14 && wn) {
+        for (int32_t i = 0; i < vert_count; i++) {
+            int32_t vi = tri_v[i];
+            if (static_cast<uint32_t>(vi) >= static_cast<uint32_t>(num_verts)) continue;
+            const int32_t s3 = vi * 3;
+            const int32_t d3 = i * 3;
+            pos_q16[d3]     = shl_s32(w[s3],     16);
+            pos_q16[d3 + 1] = shl_s32(w[s3 + 1], 16);
+            pos_q16[d3 + 2] = shl_s32(w[s3 + 2], 16);
+            norms_q14[d3]     = wn[s3];
+            norms_q14[d3 + 1] = wn[s3 + 1];
+            norms_q14[d3 + 2] = wn[s3 + 2];
+        }
+    } else {
+        for (int32_t i = 0; i < vert_count; i++) {
+            int32_t vi = tri_v[i];
+            if (static_cast<uint32_t>(vi) >= static_cast<uint32_t>(num_verts)) continue;
+            const int32_t s3 = vi * 3;
+            const int32_t d3 = i * 3;
+            pos_q16[d3]     = shl_s32(w[s3],     16);
+            pos_q16[d3 + 1] = shl_s32(w[s3 + 1], 16);
+            pos_q16[d3 + 2] = shl_s32(w[s3 + 2], 16);
+        }
     }
 }
 
@@ -1479,7 +1955,7 @@ void midp_3d_draw_triangles(
     rp.z_write = (z_write != 0);
     const bool has_soft_alpha = rp.has_tex && rp.tex_alpha && (tex->alpha_mode == MIDP_ALPHA_8BIT);
     rp.fast_path = 0;
-    if (rp.tex_pot &&
+    if (rp.tex_pot && rp.w_shift <= 16 &&
         blend_mode != MIDP_3D_BLEND_ADD &&
         blend_mode != MIDP_3D_BLEND_HALF &&
         blend_mode != MIDP_3D_BLEND_SUB) {
@@ -1518,7 +1994,6 @@ void midp_3d_draw_triangles(
 
     TransformCtx tc;
     tc.mvp = mvp;
-    tc.model_q16 = static_cast<const int32_t *>(model_q16);
     tc.pos = static_cast<const int32_t *>(pos_xyz_q16);
     tc.uv = static_cast<const int32_t *>(uv_q16);
     tc.col = static_cast<const uint32_t *>(colors_argb);
@@ -1527,15 +2002,29 @@ void midp_3d_draw_triangles(
     tc.half_h = g_ctx.vp_h >> 1;
     tc.cx = g_ctx.vp_x + tc.half_w;
     tc.cy = g_ctx.vp_y + tc.half_h;
+    tc.cx0_q4 = cx0 << 4;
+    tc.cx1_q4 = cx1 << 4;
+    tc.cy0_q4 = cy0 << 4;
+    tc.cy1_q4 = cy1 << 4;
     tc.tex_w = rp.tex_w;
     tc.tex_h = rp.tex_h;
     tc.w_near = w_near;
     tc.has_uv = (tc.uv != nullptr && rp.has_tex);
     tc.need_vcolor = rp.need_rgb;
     tc.do_light = (rp.need_rgb && g_ctx.lighting_enabled && tc.nrm != nullptr);
-    tc.ldx = g_ctx.light_dx >> 2;
-    tc.ldy = g_ctx.light_dy >> 2;
-    tc.ldz = g_ctx.light_dz >> 2;
+    if (tc.do_light && model_q16 != nullptr) {
+        const int32_t *mm = static_cast<const int32_t *>(model_q16);
+        int64_t lx = g_ctx.light_dx;
+        int64_t ly = g_ctx.light_dy;
+        int64_t lz = g_ctx.light_dz;
+        tc.ldx = static_cast<int32_t>(((static_cast<int64_t>(mm[0]) * lx + static_cast<int64_t>(mm[1]) * ly + static_cast<int64_t>(mm[2])  * lz) >> 16) >> 2);
+        tc.ldy = static_cast<int32_t>(((static_cast<int64_t>(mm[4]) * lx + static_cast<int64_t>(mm[5]) * ly + static_cast<int64_t>(mm[6])  * lz) >> 16) >> 2);
+        tc.ldz = static_cast<int32_t>(((static_cast<int64_t>(mm[8]) * lx + static_cast<int64_t>(mm[9]) * ly + static_cast<int64_t>(mm[10]) * lz) >> 16) >> 2);
+    } else {
+        tc.ldx = g_ctx.light_dx >> 2;
+        tc.ldy = g_ctx.light_dy >> 2;
+        tc.ldz = g_ctx.light_dz >> 2;
+    }
     tc.ar = static_cast<int32_t>((g_ctx.ambient_rgb >> 16) & 0xFFu);
     tc.ag = static_cast<int32_t>((g_ctx.ambient_rgb >> 8) & 0xFFu);
     tc.ab = static_cast<int32_t>(g_ctx.ambient_rgb & 0xFFu);
@@ -1578,12 +2067,344 @@ void midp_3d_draw_triangles(
             clip_and_raster_near(tc, rp, cy0, cy1, cx0, cx1, cull_mode, i0, i1, i2);
             continue;
         }
+        if ((sv[0].outcode & sv[1].outcode & sv[2].outcode) != 0u) continue;
 
         emit_screen_triangle(rp, cy0, cy1, cx0, cx1, cull_mode, sv[0], sv[1], sv[2]);
     }
     if (prof) {
         midp_profile_add_3d(midp_plat_ticks_ms() - t0, 1u, static_cast<uint32_t>(index_count / 3));
     }
+}
+
+void midp_3d_m3g_skin(
+    void *bone_mats_q16, int32_t bone_count,
+    void *rest_pos_q16,
+    void *rest_norm_q14,
+    void *vtx_start,
+    void *vtx_len,
+    void *entry_bone,
+    void *entry_weight_q16,
+    int32_t v_count,
+    void *out_pos_q16,
+    void *out_norm_q14) {
+    if (!bone_mats_q16 || bone_count <= 0 || !rest_pos_q16 || !vtx_start || !vtx_len ||
+        !entry_bone || !entry_weight_q16 || v_count <= 0 || !out_pos_q16) {
+        return;
+    }
+    const int32_t *mats = static_cast<const int32_t *>(bone_mats_q16);
+    const int32_t *rpos = static_cast<const int32_t *>(rest_pos_q16);
+    const int16_t *rnorm = static_cast<const int16_t *>(rest_norm_q14);
+    const int32_t *vstart = static_cast<const int32_t *>(vtx_start);
+    const uint8_t *vlen = static_cast<const uint8_t *>(vtx_len);
+    const int16_t *ebone = static_cast<const int16_t *>(entry_bone);
+    const int32_t *ewq16 = static_cast<const int32_t *>(entry_weight_q16);
+    int32_t *opos = static_cast<int32_t *>(out_pos_q16);
+    int16_t *onorm = static_cast<int16_t *>(out_norm_q14);
+
+    if (rnorm != nullptr && onorm != nullptr) {
+        for (int32_t v = 0; v < v_count; v++) {
+            uint8_t cnt = vlen[v];
+            if (cnt == 0u) continue;
+            const int32_t p3 = v * 3;
+            const int32_t px = rpos[p3], py = rpos[p3 + 1], pz = rpos[p3 + 2];
+            const int32_t nx = rnorm[p3], ny = rnorm[p3 + 1], nz = rnorm[p3 + 2];
+            const int32_t off = vstart[v];
+            int32_t out_nx, out_ny, out_nz;
+            if (cnt == 1u) {
+                int32_t bi = static_cast<uint16_t>(ebone[off]);
+                if (bi >= bone_count) continue;
+                const int32_t *q = mats + bi * 12;
+                opos[p3]     = static_cast<int32_t>((static_cast<int64_t>(q[0]) * px + static_cast<int64_t>(q[1]) * py + static_cast<int64_t>(q[2])  * pz) >> 16) + q[3];
+                opos[p3 + 1] = static_cast<int32_t>((static_cast<int64_t>(q[4]) * px + static_cast<int64_t>(q[5]) * py + static_cast<int64_t>(q[6])  * pz) >> 16) + q[7];
+                opos[p3 + 2] = static_cast<int32_t>((static_cast<int64_t>(q[8]) * px + static_cast<int64_t>(q[9]) * py + static_cast<int64_t>(q[10]) * pz) >> 16) + q[11];
+                out_nx = static_cast<int32_t>((static_cast<int64_t>(q[0]) * nx + static_cast<int64_t>(q[1]) * ny + static_cast<int64_t>(q[2])  * nz) >> 16);
+                out_ny = static_cast<int32_t>((static_cast<int64_t>(q[4]) * nx + static_cast<int64_t>(q[5]) * ny + static_cast<int64_t>(q[6])  * nz) >> 16);
+                out_nz = static_cast<int32_t>((static_cast<int64_t>(q[8]) * nx + static_cast<int64_t>(q[9]) * ny + static_cast<int64_t>(q[10]) * nz) >> 16);
+            } else {
+                int64_t apx = 0, apy = 0, apz = 0;
+                int64_t anx = 0, any = 0, anz = 0;
+                for (uint8_t k = 0; k < cnt; k++) {
+                    const int32_t idx = off + k;
+                    int32_t bi = static_cast<uint16_t>(ebone[idx]);
+                    if (bi >= bone_count) continue;
+                    const int32_t *q = mats + bi * 12;
+                    const int64_t wq = ewq16[idx];
+                    const int64_t tpx = ((static_cast<int64_t>(q[0]) * px + static_cast<int64_t>(q[1]) * py + static_cast<int64_t>(q[2])  * pz) >> 16) + q[3];
+                    const int64_t tpy = ((static_cast<int64_t>(q[4]) * px + static_cast<int64_t>(q[5]) * py + static_cast<int64_t>(q[6])  * pz) >> 16) + q[7];
+                    const int64_t tpz = ((static_cast<int64_t>(q[8]) * px + static_cast<int64_t>(q[9]) * py + static_cast<int64_t>(q[10]) * pz) >> 16) + q[11];
+                    apx += tpx * wq;
+                    apy += tpy * wq;
+                    apz += tpz * wq;
+                    const int64_t tnx = (static_cast<int64_t>(q[0]) * nx + static_cast<int64_t>(q[1]) * ny + static_cast<int64_t>(q[2])  * nz) >> 16;
+                    const int64_t tny = (static_cast<int64_t>(q[4]) * nx + static_cast<int64_t>(q[5]) * ny + static_cast<int64_t>(q[6])  * nz) >> 16;
+                    const int64_t tnz = (static_cast<int64_t>(q[8]) * nx + static_cast<int64_t>(q[9]) * ny + static_cast<int64_t>(q[10]) * nz) >> 16;
+                    anx += tnx * wq;
+                    any += tny * wq;
+                    anz += tnz * wq;
+                }
+                opos[p3]     = static_cast<int32_t>(apx >> 16);
+                opos[p3 + 1] = static_cast<int32_t>(apy >> 16);
+                opos[p3 + 2] = static_cast<int32_t>(apz >> 16);
+                out_nx = static_cast<int32_t>(anx >> 16);
+                out_ny = static_cast<int32_t>(any >> 16);
+                out_nz = static_cast<int32_t>(anz >> 16);
+            }
+            onorm[p3]     = static_cast<int16_t>(clamp_q14(out_nx));
+            onorm[p3 + 1] = static_cast<int16_t>(clamp_q14(out_ny));
+            onorm[p3 + 2] = static_cast<int16_t>(clamp_q14(out_nz));
+        }
+    } else {
+        for (int32_t v = 0; v < v_count; v++) {
+            uint8_t cnt = vlen[v];
+            if (cnt == 0u) continue;
+            const int32_t p3 = v * 3;
+            const int32_t px = rpos[p3], py = rpos[p3 + 1], pz = rpos[p3 + 2];
+            const int32_t off = vstart[v];
+            if (cnt == 1u) {
+                int32_t bi = static_cast<uint16_t>(ebone[off]);
+                if (bi >= bone_count) continue;
+                const int32_t *q = mats + bi * 12;
+                opos[p3]     = static_cast<int32_t>((static_cast<int64_t>(q[0]) * px + static_cast<int64_t>(q[1]) * py + static_cast<int64_t>(q[2])  * pz) >> 16) + q[3];
+                opos[p3 + 1] = static_cast<int32_t>((static_cast<int64_t>(q[4]) * px + static_cast<int64_t>(q[5]) * py + static_cast<int64_t>(q[6])  * pz) >> 16) + q[7];
+                opos[p3 + 2] = static_cast<int32_t>((static_cast<int64_t>(q[8]) * px + static_cast<int64_t>(q[9]) * py + static_cast<int64_t>(q[10]) * pz) >> 16) + q[11];
+            } else {
+                int64_t apx = 0, apy = 0, apz = 0;
+                for (uint8_t k = 0; k < cnt; k++) {
+                    const int32_t idx = off + k;
+                    int32_t bi = static_cast<uint16_t>(ebone[idx]);
+                    if (bi >= bone_count) continue;
+                    const int32_t *q = mats + bi * 12;
+                    const int64_t wq = ewq16[idx];
+                    const int64_t tpx = ((static_cast<int64_t>(q[0]) * px + static_cast<int64_t>(q[1]) * py + static_cast<int64_t>(q[2])  * pz) >> 16) + q[3];
+                    const int64_t tpy = ((static_cast<int64_t>(q[4]) * px + static_cast<int64_t>(q[5]) * py + static_cast<int64_t>(q[6])  * pz) >> 16) + q[7];
+                    const int64_t tpz = ((static_cast<int64_t>(q[8]) * px + static_cast<int64_t>(q[9]) * py + static_cast<int64_t>(q[10]) * pz) >> 16) + q[11];
+                    apx += tpx * wq;
+                    apy += tpy * wq;
+                    apz += tpz * wq;
+                }
+                opos[p3]     = static_cast<int32_t>(apx >> 16);
+                opos[p3 + 1] = static_cast<int32_t>(apy >> 16);
+                opos[p3 + 2] = static_cast<int32_t>(apz >> 16);
+            }
+        }
+    }
+}
+
+void midp_3d_mascot_eval_action(
+    int32_t num_bones,
+    int32_t frame_q16,
+    void *bone_desc,
+    void *track_data,
+    void *out_mats_412) {
+    if (num_bones <= 0 || !bone_desc || !out_mats_412) return;
+    const int32_t *bdesc = static_cast<const int32_t *>(bone_desc);
+    const int16_t *td = static_cast<const int16_t *>(track_data);
+    int32_t *out_all = static_cast<int32_t *>(out_mats_412);
+
+    for (int32_t b = 0; b < num_bones; b++) {
+        const int32_t *desc = bdesc + b * 10;
+        int32_t *out = out_all + b * 12;
+        int32_t type = desc[0];
+        if (type == 1) {
+            set_identity_412(out);
+            continue;
+        }
+        if (type == 0) {
+            int32_t soff = desc[1];
+            if (soff >= 0 && td != nullptr) {
+                for (int32_t i = 0; i < 12; i++) {
+                    out[i] = static_cast<int32_t>(td[soff + i]);
+                }
+            } else {
+                set_identity_412(out);
+            }
+            continue;
+        }
+        if (type < 2 || type > 6 || td == nullptr) {
+            set_identity_412(out);
+            continue;
+        }
+
+        int32_t tx = 0, ty = 0, tz = 0;
+        if (desc[3] > 0) {
+            sample_vec3_track(td, desc[2], desc[3], frame_q16, 0, tx, ty, tz);
+        }
+
+        int32_t m00 = Q16_ONE, m01 = 0,       m02 = 0;
+        int32_t m10 = 0,       m11 = Q16_ONE, m12 = 0;
+        int32_t m20 = 0,       m21 = 0,       m22 = Q16_ONE;
+
+        if (desc[7] > 0) {
+            int32_t rx, ry, rz;
+            sample_vec3_track(td, desc[6], desc[7], frame_q16, 8, rx, ry, rz);
+            uint64_t len2 = static_cast<uint64_t>(
+                static_cast<int64_t>(rx) * rx +
+                static_cast<int64_t>(ry) * ry +
+                static_cast<int64_t>(rz) * rz);
+            uint32_t len = isqrt64(len2);
+            if (len > 0u) {
+                int64_t len64 = static_cast<int64_t>(len);
+                int32_t x_q16 = static_cast<int32_t>((static_cast<int64_t>(rx) << 16) / len64);
+                int32_t y_q16 = static_cast<int32_t>((static_cast<int64_t>(ry) << 16) / len64);
+                int32_t z_q16 = static_cast<int32_t>((static_cast<int64_t>(rz) << 16) / len64);
+                int64_t xx = static_cast<int64_t>(x_q16) * x_q16;
+                int64_t yy = static_cast<int64_t>(y_q16) * y_q16;
+                int64_t denom = xx + yy;
+                if (denom > 0) {
+                    int64_t omz = static_cast<int64_t>(Q16_ONE) - z_q16;
+                    int32_t b_q16 = static_cast<int32_t>((-(static_cast<int64_t>(x_q16) * y_q16) * omz) / denom);
+                    m00 = z_q16 + static_cast<int32_t>((yy * omz) / denom);
+                    m01 = b_q16;
+                    m02 = x_q16;
+                    m10 = b_q16;
+                    m11 = z_q16 + static_cast<int32_t>((xx * omz) / denom);
+                    m12 = y_q16;
+                    m20 = -x_q16;
+                    m21 = -y_q16;
+                    m22 = z_q16;
+                } else {
+                    m00 = Q16_ONE; m01 = 0;     m02 = 0;
+                    m10 = 0;       m11 = z_q16; m12 = 0;
+                    m20 = 0;       m21 = 0;     m22 = z_q16;
+                }
+            }
+        }
+
+        if (desc[9] > 0) {
+            int32_t ang = sample_roll_track(td, desc[8], desc[9], frame_q16);
+            if ((ang & 0xFFFF) != 0) {
+                int32_t s = fast_sin_q16(ang);
+                int32_t c = fast_cos_q16(ang);
+                int32_t n00 = static_cast<int32_t>((static_cast<int64_t>(m00) * c + static_cast<int64_t>(m01) * s) >> 16);
+                int32_t n01 = static_cast<int32_t>((static_cast<int64_t>(m01) * c - static_cast<int64_t>(m00) * s) >> 16);
+                int32_t n10 = static_cast<int32_t>((static_cast<int64_t>(m10) * c + static_cast<int64_t>(m11) * s) >> 16);
+                int32_t n11 = static_cast<int32_t>((static_cast<int64_t>(m11) * c - static_cast<int64_t>(m10) * s) >> 16);
+                int32_t n20 = static_cast<int32_t>((static_cast<int64_t>(m20) * c + static_cast<int64_t>(m21) * s) >> 16);
+                int32_t n21 = static_cast<int32_t>((static_cast<int64_t>(m21) * c - static_cast<int64_t>(m20) * s) >> 16);
+                m00 = n00; m01 = n01;
+                m10 = n10; m11 = n11;
+                m20 = n20; m21 = n21;
+            }
+        }
+
+        if (desc[5] > 0) {
+            int32_t sx, sy, sz;
+            sample_vec3_track(td, desc[4], desc[5], frame_q16, 4, sx, sy, sz);
+            m00 = static_cast<int32_t>((static_cast<int64_t>(m00) * sx) >> 16);
+            m01 = static_cast<int32_t>((static_cast<int64_t>(m01) * sy) >> 16);
+            m02 = static_cast<int32_t>((static_cast<int64_t>(m02) * sz) >> 16);
+            m10 = static_cast<int32_t>((static_cast<int64_t>(m10) * sx) >> 16);
+            m11 = static_cast<int32_t>((static_cast<int64_t>(m11) * sy) >> 16);
+            m12 = static_cast<int32_t>((static_cast<int64_t>(m12) * sz) >> 16);
+            m20 = static_cast<int32_t>((static_cast<int64_t>(m20) * sx) >> 16);
+            m21 = static_cast<int32_t>((static_cast<int64_t>(m21) * sy) >> 16);
+            m22 = static_cast<int32_t>((static_cast<int64_t>(m22) * sz) >> 16);
+        }
+
+        out[0]  = m00 >> 4; out[1]  = m01 >> 4; out[2]  = m02 >> 4; out[3]  = tx;
+        out[4]  = m10 >> 4; out[5]  = m11 >> 4; out[6]  = m12 >> 4; out[7]  = ty;
+        out[8]  = m20 >> 4; out[9]  = m21 >> 4; out[10] = m22 >> 4; out[11] = tz;
+    }
+}
+
+void midp_3d_mascot_skin(
+    int32_t num_bones,
+    void *bone_seg_verts,
+    void *bone_parent,
+    void *bind_mats_412,
+    void *action_mats_412,
+    void *world_mats_412,
+    int32_t num_verts,
+    void *v_xyz_s16,
+    void *n_xyz_s16,
+    void *w_xyz_s32,
+    void *wn_xyz_s16,
+    void *c_tri_v, int32_t c_vert_count, void *c_pos_q16, void *c_norms_q14,
+    void *t_tri_v, int32_t t_vert_count, void *t_pos_q16, void *t_norms_q14) {
+    if (num_verts <= 0 || !v_xyz_s16 || !w_xyz_s32) return;
+
+    const int16_t *v_s16 = static_cast<const int16_t *>(v_xyz_s16);
+    const int16_t *n_s16 = static_cast<const int16_t *>(n_xyz_s16);
+    int32_t *w_s32 = static_cast<int32_t *>(w_xyz_s32);
+    int16_t *wn_s16 = static_cast<int16_t *>(wn_xyz_s16);
+    const bool has_norms = (n_s16 != nullptr && wn_s16 != nullptr);
+
+    if (num_bones > 0 && bone_seg_verts && bone_parent && bind_mats_412 && world_mats_412) {
+        const int32_t *seg_verts = static_cast<const int32_t *>(bone_seg_verts);
+        const int32_t *parents = static_cast<const int32_t *>(bone_parent);
+        const int32_t *bind = static_cast<const int32_t *>(bind_mats_412);
+        const int32_t *act = static_cast<const int32_t *>(action_mats_412);
+        int32_t *world = static_cast<int32_t *>(world_mats_412);
+
+        int32_t tmp_local[12];
+        int32_t v_cursor = 0;
+
+        for (int32_t b = 0; b < num_bones; b++) {
+            const int32_t lo = b * 12;
+            const int32_t parent = parents[b];
+            const int32_t *local_mat = bind + lo;
+            if (act != nullptr && !is_identity_412(act + lo)) {
+                mul_mat_412(bind + lo, act + lo, tmp_local);
+                local_mat = tmp_local;
+            }
+            if (parent >= 0 && parent < b) {
+                mul_mat_412(world + parent * 12, local_mat, world + lo);
+            } else {
+                memcpy(world + lo, local_mat, 12 * sizeof(int32_t));
+            }
+
+            const int32_t *wm = world + lo;
+            const int64_t m00 = wm[0], m01 = wm[1], m02 = wm[2];  const int32_t m03 = wm[3];
+            const int64_t m10 = wm[4], m11 = wm[5], m12 = wm[6];  const int32_t m13 = wm[7];
+            const int64_t m20 = wm[8], m21 = wm[9], m22 = wm[10]; const int32_t m23 = wm[11];
+
+            int32_t end_v = v_cursor + seg_verts[b];
+            if (end_v > num_verts) end_v = num_verts;
+
+            if (has_norms) {
+                for (; v_cursor < end_v; v_cursor++) {
+                    const int32_t v3 = v_cursor * 3;
+                    const int32_t x = v_s16[v3], y = v_s16[v3 + 1], z = v_s16[v3 + 2];
+                    w_s32[v3]     = static_cast<int32_t>((m00 * x + m01 * y + m02 * z) >> 12) + m03;
+                    w_s32[v3 + 1] = static_cast<int32_t>((m10 * x + m11 * y + m12 * z) >> 12) + m13;
+                    w_s32[v3 + 2] = static_cast<int32_t>((m20 * x + m21 * y + m22 * z) >> 12) + m23;
+                    const int32_t bx = n_s16[v3], by = n_s16[v3 + 1], bz = n_s16[v3 + 2];
+                    wn_s16[v3]     = static_cast<int16_t>(shl_s32(static_cast<int32_t>((m00 * bx + m01 * by + m02 * bz) >> 12), 2));
+                    wn_s16[v3 + 1] = static_cast<int16_t>(shl_s32(static_cast<int32_t>((m10 * bx + m11 * by + m12 * bz) >> 12), 2));
+                    wn_s16[v3 + 2] = static_cast<int16_t>(shl_s32(static_cast<int32_t>((m20 * bx + m21 * by + m22 * bz) >> 12), 2));
+                }
+            } else {
+                for (; v_cursor < end_v; v_cursor++) {
+                    const int32_t v3 = v_cursor * 3;
+                    const int32_t x = v_s16[v3], y = v_s16[v3 + 1], z = v_s16[v3 + 2];
+                    w_s32[v3]     = static_cast<int32_t>((m00 * x + m01 * y + m02 * z) >> 12) + m03;
+                    w_s32[v3 + 1] = static_cast<int32_t>((m10 * x + m11 * y + m12 * z) >> 12) + m13;
+                    w_s32[v3 + 2] = static_cast<int32_t>((m20 * x + m21 * y + m22 * z) >> 12) + m23;
+                }
+            }
+        }
+    } else {
+        const int32_t total = num_verts * 3;
+        if (has_norms) {
+            for (int32_t i = 0; i < total; i++) {
+                w_s32[i] = static_cast<int32_t>(v_s16[i]);
+                wn_s16[i] = static_cast<int16_t>(shl_s32(static_cast<int32_t>(n_s16[i]), 2));
+            }
+        } else {
+            for (int32_t i = 0; i < total; i++) {
+                w_s32[i] = static_cast<int32_t>(v_s16[i]);
+            }
+        }
+    }
+
+    flatten_mascot_buf(
+        w_s32, wn_s16, num_verts,
+        static_cast<const int32_t *>(c_tri_v), c_vert_count,
+        static_cast<int32_t *>(c_pos_q16), static_cast<int16_t *>(c_norms_q14));
+    flatten_mascot_buf(
+        w_s32, wn_s16, num_verts,
+        static_cast<const int32_t *>(t_tri_v), t_vert_count,
+        static_cast<int32_t *>(t_pos_q16), static_cast<int16_t *>(t_norms_q14));
 }
 
 } // extern "C"

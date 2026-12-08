@@ -80,24 +80,38 @@ public class AffineTrans {
 
     public void rotationV(Vector3D v, int r) { setRotation(v, r); }
 
+    private static int fastSin4096(int angle4096) {
+        int a = (angle4096 << 4) & 0xFFFF;
+        if (a >= 16384 && a < 49152) a = (32768 - a) & 0xFFFF;
+        int t = (short) a;
+        long u2 = ((long) t * t) >> 14;
+        long p = -297L;
+        p = 5223L + ((p * u2) >> 14);
+        p = -42334L + ((p * u2) >> 14);
+        p = 102944L + ((p * u2) >> 14);
+        int q16 = (int) ((p * t) >> 14);
+        return (q16 >= 0) ? ((q16 + 8) >> 4) : -((-q16 + 8) >> 4);
+    }
+
+    private static int fastCos4096(int angle4096) {
+        return fastSin4096(angle4096 + 1024);
+    }
+
     public void setRotationX(int angle) {
-        double rad = angle * (2.0 * Math.PI / 4096.0);
-        int c = (int) Math.round(Math.cos(rad) * 4096.0);
-        int s = (int) Math.round(Math.sin(rad) * 4096.0);
+        int c = fastCos4096(angle);
+        int s = fastSin4096(angle);
         set(4096, 0, 0, 0,  0, c, -s, 0,  0, s, c, 0);
     }
 
     public void setRotationY(int angle) {
-        double rad = angle * (2.0 * Math.PI / 4096.0);
-        int c = (int) Math.round(Math.cos(rad) * 4096.0);
-        int s = (int) Math.round(Math.sin(rad) * 4096.0);
+        int c = fastCos4096(angle);
+        int s = fastSin4096(angle);
         set(c, 0, s, 0,  0, 4096, 0, 0,  -s, 0, c, 0);
     }
 
     public void setRotationZ(int angle) {
-        double rad = angle * (2.0 * Math.PI / 4096.0);
-        int c = (int) Math.round(Math.cos(rad) * 4096.0);
-        int s = (int) Math.round(Math.sin(rad) * 4096.0);
+        int c = fastCos4096(angle);
+        int s = fastSin4096(angle);
         set(c, -s, 0, 0,  s, c, 0, 0,  0, 0, 4096, 0);
     }
 

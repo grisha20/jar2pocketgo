@@ -1,7 +1,9 @@
 package com.mascotcapsule.micro3d.v3;
 
+import jar2pocketgo.Native3DBridge;
 import jar2pocketgo.NativeBridge;
 import jar2pocketgo.PakResources;
+import org.teavm.interop.Address;
 
 public class Figure {
     private static final int[] V2_BITS = new int[] { 8, 10, 13, 16 };
@@ -16,21 +18,25 @@ public class Figure {
 
     /* Bone-local geometry and skeleton for live MTRA skinning */
     private int numVerts;
-    private int[] vx, vy, vz;
-    private int[] nx, ny, nz;
+    private short[] vXyz;
+    private short[] nXyz;
     private int numBones;
     private int[] boneSegVerts;
     private int[] boneParent;
     private int[] bindBoneMats412;
     private int[] scratchBoneMats412;
     private int[] worldBoneMats412;
-    private final int[] tmpLocalMat412 = new int[12];
-    private int[] wx, wy, wz;
-    private short[] wnx, wny, wnz;
+    private int[] wXyz;
+    private short[] wnXyz;
+    private int lastIndexMask = Integer.MIN_VALUE;
+    private int cachedBucketMask = Integer.MIN_VALUE;
+    private short[][] cachedCBucketIdx;
+    private short[][] cachedTBucketSlotIdx;
 
     /* Colored triangle source references + flattened Q16.16 buffers */
     private int cTriCount;
-    private int[] cTriV;      /* 3 vertex indices per tri */
+    private int[] cTriV;      /* unique colored vertex source index (into vXyz/nXyz) */
+    private short[] cTriIdx;  /* 3 indices into cPosQ16 per tri */
     private int[] cTriPat;    /* pattern bitmask (0 = always visible) */
     private byte[] cTriBucket;/* material bucket 0..9 */
     int cBucketMask;
@@ -43,7 +49,8 @@ public class Figure {
 
     /* Textured triangle source references + flattened Q16.16 buffers */
     private int tTriCount;
-    private int[] tTriV;      /* 3 vertex indices per tri */
+    private int[] tTriV;      /* unique textured vertex source index (into vXyz/nXyz) */
+    private short[] tTriIdx;  /* 3 indices into tPosQ16 per tri */
     private int[] tTriPat;    /* pattern bitmask */
     private int[] tTriTex;    /* texture slot index */
     private byte[] tTriBucket;/* material bucket 0..9 */
@@ -165,8 +172,69 @@ public class Figure {
         return (byte) (4 + ((blend - 1) << 1) + colorkey);
     }
 
+    private void ensureBucketCache() {
+        int mask = activePattern | dynamicPattern;
+        if (cachedBucketMask == mask) return;
+        cachedBucketMask = mask;
+        if (cTriCount > 0 && cBucketMask != 1) {
+            if (cachedCBucketIdx == null) cachedCBucketIdx = new short[10][];
+            for (int bkt = 0; bkt < 10; bkt++) {
+                if ((cBucketMask & (1 << bkt)) == 0) {
+                    cachedCBucketIdx[bkt] = null;
+                    continue;
+                }
+                int cnt = buildColoredIndicesForBucket(bkt, cIndicesU16);
+                if (cnt >= 3) {
+                    short[] arr = new short[cnt];
+                    System.arraycopy(cIndicesU16, 0, arr, 0, cnt);
+                    cachedCBucketIdx[bkt] = arr;
+                } else {
+                    cachedCBucketIdx[bkt] = null;
+                }
+            }
+        }
+        int slots = Math.max(1, numTexSlots);
+        if (tTriCount > 0 && !(slots <= 1 && tBucketMask == 1)) {
+            int total = 10 * slots;
+            if (cachedTBucketSlotIdx == null || cachedTBucketSlotIdx.length < total) {
+                cachedTBucketSlotIdx = new short[total][];
+            }
+            for (int bkt = 0; bkt < 10; bkt++) {
+                boolean active = (tBucketMask & (1 << bkt)) != 0;
+                for (int slot = 0; slot < slots; slot++) {
+                    int key = bkt * slots + slot;
+                    if (!active) {
+                        cachedTBucketSlotIdx[key] = null;
+                        continue;
+                    }
+                    int cnt = buildIndicesForTexBucket(slot, bkt, tIndicesU16);
+                    if (cnt >= 3) {
+                        short[] arr = new short[cnt];
+                        System.arraycopy(tIndicesU16, 0, arr, 0, cnt);
+                        cachedTBucketSlotIdx[key] = arr;
+                    } else {
+                        cachedTBucketSlotIdx[key] = null;
+                    }
+                }
+            }
+        }
+    }
+
+    short[] getColoredIndicesForBucket(int bucket) {
+        if (bucket < 0 || bucket >= 10) return null;
+        ensureBucketCache();
+        return cachedCBucketIdx != null ? cachedCBucketIdx[bucket] : null;
+    }
+
+    short[] getIndicesForTexBucket(int texSlot, int bucket) {
+        int slots = Math.max(1, numTexSlots);
+        if (bucket < 0 || bucket >= 10 || texSlot < 0 || texSlot >= slots) return null;
+        ensureBucketCache();
+        return cachedTBucketSlotIdx != null ? cachedTBucketSlotIdx[bucket * slots + texSlot] : null;
+    }
+
     int buildColoredIndicesForBucket(int bucket, short[] outIdx) {
-        if (cTriCount <= 0 || cTriBucket == null) return 0;
+        if (cTriCount <= 0 || cTriBucket == null || cTriIdx == null) return 0;
         int mask = activePattern | dynamicPattern;
         int out = 0;
         for (int t = 0; t < cTriCount; t++) {
@@ -174,15 +242,15 @@ public class Figure {
             int p = cTriPat[t];
             if (p != 0 && (p & mask) == 0) continue;
             int b = t * 3;
-            outIdx[out++] = (short) b;
-            outIdx[out++] = (short) (b + 1);
-            outIdx[out++] = (short) (b + 2);
+            outIdx[out++] = cTriIdx[b];
+            outIdx[out++] = cTriIdx[b + 1];
+            outIdx[out++] = cTriIdx[b + 2];
         }
         return out;
     }
 
     int buildIndicesForTexBucket(int texSlot, int bucket, short[] outIdx) {
-        if (tTriCount <= 0 || tTriTex == null || tTriBucket == null) return 0;
+        if (tTriCount <= 0 || tTriTex == null || tTriBucket == null || tTriIdx == null) return 0;
         int mask = activePattern | dynamicPattern;
         int out = 0;
         for (int t = 0; t < tTriCount; t++) {
@@ -191,152 +259,69 @@ public class Figure {
             int p = tTriPat[t];
             if (p != 0 && (p & mask) == 0) continue;
             int b = t * 3;
-            outIdx[out++] = (short) b;
-            outIdx[out++] = (short) (b + 1);
-            outIdx[out++] = (short) (b + 2);
+            outIdx[out++] = tTriIdx[b];
+            outIdx[out++] = tTriIdx[b + 1];
+            outIdx[out++] = tTriIdx[b + 2];
         }
         return out;
     }
 
     private void rebuildActiveIndices() {
         int mask = activePattern | dynamicPattern;
-        if (cTriCount > 0 && cIndicesU16 != null) {
+        lastIndexMask = mask;
+        if (cTriCount > 0 && cIndicesU16 != null && cTriIdx != null) {
             int out = 0;
             for (int t = 0; t < cTriCount; t++) {
                 int p = cTriPat[t];
                 if (p != 0 && (p & mask) == 0) continue;
                 int b = t * 3;
-                cIndicesU16[out++] = (short) b;
-                cIndicesU16[out++] = (short) (b + 1);
-                cIndicesU16[out++] = (short) (b + 2);
+                cIndicesU16[out++] = cTriIdx[b];
+                cIndicesU16[out++] = cTriIdx[b + 1];
+                cIndicesU16[out++] = cTriIdx[b + 2];
             }
             cIdxCount = out;
         }
-        if (tTriCount > 0 && tIndicesU16 != null) {
+        if (tTriCount > 0 && tIndicesU16 != null && tTriIdx != null) {
             int out = 0;
             for (int t = 0; t < tTriCount; t++) {
                 int p = tTriPat[t];
                 if (p != 0 && (p & mask) == 0) continue;
                 int b = t * 3;
-                tIndicesU16[out++] = (short) b;
-                tIndicesU16[out++] = (short) (b + 1);
-                tIndicesU16[out++] = (short) (b + 2);
+                tIndicesU16[out++] = tTriIdx[b];
+                tIndicesU16[out++] = tTriIdx[b + 1];
+                tIndicesU16[out++] = tTriIdx[b + 2];
             }
             tIdxCount = out;
         }
     }
 
     private void applyBonePose(int[] actionMats412) {
-        if (numBones > 0 && bindBoneMats412 != null) {
-            int vCursor = 0;
-            for (int b = 0; b < numBones; b++) {
-                int lo = b * 12;
-                int parent = boneParent[b];
-                if (actionMats412 != null && !isIdentity412(actionMats412, lo)) {
-                    /* Mascot Capsule v3: local = bindBoneMat * actionMat, world = parentWorld * local */
-                    mulMat412(bindBoneMats412, lo, actionMats412, lo, tmpLocalMat412, 0);
-                    if (parent >= 0 && parent < b) {
-                        mulMat412(worldBoneMats412, parent * 12, tmpLocalMat412, 0, worldBoneMats412, lo);
-                    } else {
-                        System.arraycopy(tmpLocalMat412, 0, worldBoneMats412, lo, 12);
-                    }
-                } else {
-                    if (parent >= 0 && parent < b) {
-                        mulMat412(worldBoneMats412, parent * 12, bindBoneMats412, lo, worldBoneMats412, lo);
-                    } else {
-                        System.arraycopy(bindBoneMats412, lo, worldBoneMats412, lo, 12);
-                    }
-                }
-                int m00 = worldBoneMats412[lo],      m01 = worldBoneMats412[lo + 1], m02 = worldBoneMats412[lo + 2], m03 = worldBoneMats412[lo + 3];
-                int m10 = worldBoneMats412[lo + 4],  m11 = worldBoneMats412[lo + 5], m12 = worldBoneMats412[lo + 6], m13 = worldBoneMats412[lo + 7];
-                int m20 = worldBoneMats412[lo + 8],  m21 = worldBoneMats412[lo + 9], m22 = worldBoneMats412[lo + 10], m23 = worldBoneMats412[lo + 11];
-                int seg = boneSegVerts[b];
-                for (int k = 0; k < seg && vCursor < numVerts; k++, vCursor++) {
-                    int x = vx[vCursor], y = vy[vCursor], z = vz[vCursor];
-                    wx[vCursor] = ((m00 * x + m01 * y + m02 * z) >> 12) + m03;
-                    wy[vCursor] = ((m10 * x + m11 * y + m12 * z) >> 12) + m13;
-                    wz[vCursor] = ((m20 * x + m21 * y + m22 * z) >> 12) + m23;
-                    if (wnx != null) {
-                        int bx = nx[vCursor], by = ny[vCursor], bz = nz[vCursor];
-                        wnx[vCursor] = (short) (((m00 * bx + m01 * by + m02 * bz) >> 12) << 2);
-                        wny[vCursor] = (short) (((m10 * bx + m11 * by + m12 * bz) >> 12) << 2);
-                        wnz[vCursor] = (short) (((m20 * bx + m21 * by + m22 * bz) >> 12) << 2);
-                    }
-                }
-            }
-        } else {
-            System.arraycopy(vx, 0, wx, 0, numVerts);
-            System.arraycopy(vy, 0, wy, 0, numVerts);
-            System.arraycopy(vz, 0, wz, 0, numVerts);
-            if (wnx != null) {
-                for (int i = 0; i < numVerts; i++) {
-                    wnx[i] = (short) (nx[i] << 2);
-                    wny[i] = (short) (ny[i] << 2);
-                    wnz[i] = (short) (nz[i] << 2);
-                }
-            }
+        if (numVerts <= 0 || vXyz == null || wXyz == null) return;
+        Native3DBridge.mascotSkin(
+            numBones,
+            boneSegVerts != null ? Address.ofData(boneSegVerts) : Address.fromInt(0),
+            boneParent != null ? Address.ofData(boneParent) : Address.fromInt(0),
+            bindBoneMats412 != null ? Address.ofData(bindBoneMats412) : Address.fromInt(0),
+            actionMats412 != null ? Address.ofData(actionMats412) : Address.fromInt(0),
+            worldBoneMats412 != null ? Address.ofData(worldBoneMats412) : Address.fromInt(0),
+            numVerts,
+            Address.ofData(vXyz),
+            nXyz != null ? Address.ofData(nXyz) : Address.fromInt(0),
+            Address.ofData(wXyz),
+            wnXyz != null ? Address.ofData(wnXyz) : Address.fromInt(0),
+            cTriV != null ? Address.ofData(cTriV) : Address.fromInt(0),
+            cVertCount,
+            cPosQ16 != null ? Address.ofData(cPosQ16) : Address.fromInt(0),
+            cNormsQ14 != null ? Address.ofData(cNormsQ14) : Address.fromInt(0),
+            tTriV != null ? Address.ofData(tTriV) : Address.fromInt(0),
+            tVertCount,
+            tPosQ16 != null ? Address.ofData(tPosQ16) : Address.fromInt(0),
+            tNormsQ14 != null ? Address.ofData(tNormsQ14) : Address.fromInt(0));
+
+        int mask = activePattern | dynamicPattern;
+        if (mask != lastIndexMask) {
+            rebuildActiveIndices();
         }
-
-        /* Update flattened Q16.16 buffers in-place (zero allocation!) */
-        if (cTriCount > 0 && cPosQ16 != null) {
-            for (int i = 0; i < cVertCount; i++) {
-                int vi = cTriV[i];
-                int d3 = i * 3;
-                cPosQ16[d3]     = wx[vi] << 16;
-                cPosQ16[d3 + 1] = wy[vi] << 16;
-                cPosQ16[d3 + 2] = wz[vi] << 16;
-                if (cNormsQ14 != null) {
-                    cNormsQ14[d3]     = wnx[vi];
-                    cNormsQ14[d3 + 1] = wny[vi];
-                    cNormsQ14[d3 + 2] = wnz[vi];
-                }
-            }
-        }
-        if (tTriCount > 0 && tPosQ16 != null) {
-            for (int i = 0; i < tVertCount; i++) {
-                int vi = tTriV[i];
-                int d3 = i * 3;
-                tPosQ16[d3]     = wx[vi] << 16;
-                tPosQ16[d3 + 1] = wy[vi] << 16;
-                tPosQ16[d3 + 2] = wz[vi] << 16;
-                if (tNormsQ14 != null) {
-                    tNormsQ14[d3]     = wnx[vi];
-                    tNormsQ14[d3 + 1] = wny[vi];
-                    tNormsQ14[d3 + 2] = wnz[vi];
-                }
-            }
-        }
-        rebuildActiveIndices();
-    }
-
-    private static boolean isIdentity412(int[] m, int o) {
-        return m[o] == 4096 && m[o + 1] == 0 && m[o + 2] == 0 && m[o + 3] == 0
-            && m[o + 4] == 0 && m[o + 5] == 4096 && m[o + 6] == 0 && m[o + 7] == 0
-            && m[o + 8] == 0 && m[o + 9] == 0 && m[o + 10] == 4096 && m[o + 11] == 0;
-    }
-
-    private static void mulMat412(int[] a, int ao, int[] b, int bo, int[] dst, int d) {
-        int a00 = a[ao],     a01 = a[ao + 1], a02 = a[ao + 2], a03 = a[ao + 3];
-        int a10 = a[ao + 4], a11 = a[ao + 5], a12 = a[ao + 6], a13 = a[ao + 7];
-        int a20 = a[ao + 8], a21 = a[ao + 9], a22 = a[ao + 10], a23 = a[ao + 11];
-        int b00 = b[bo],     b01 = b[bo + 1], b02 = b[bo + 2], b03 = b[bo + 3];
-        int b10 = b[bo + 4], b11 = b[bo + 5], b12 = b[bo + 6], b13 = b[bo + 7];
-        int b20 = b[bo + 8], b21 = b[bo + 9], b22 = b[bo + 10], b23 = b[bo + 11];
-
-        dst[d]      = (a00 * b00 + a01 * b10 + a02 * b20) >> 12;
-        dst[d + 1]  = (a00 * b01 + a01 * b11 + a02 * b21) >> 12;
-        dst[d + 2]  = (a00 * b02 + a01 * b12 + a02 * b22) >> 12;
-        dst[d + 3]  = ((a00 * b03 + a01 * b13 + a02 * b23) >> 12) + a03;
-
-        dst[d + 4]  = (a10 * b00 + a11 * b10 + a12 * b20) >> 12;
-        dst[d + 5]  = (a10 * b01 + a11 * b11 + a12 * b21) >> 12;
-        dst[d + 6]  = (a10 * b02 + a11 * b12 + a12 * b22) >> 12;
-        dst[d + 7]  = ((a10 * b03 + a11 * b13 + a12 * b23) >> 12) + a13;
-
-        dst[d + 8]  = (a20 * b00 + a21 * b10 + a22 * b20) >> 12;
-        dst[d + 9]  = (a20 * b01 + a21 * b11 + a22 * b21) >> 12;
-        dst[d + 10] = (a20 * b02 + a21 * b12 + a22 * b22) >> 12;
-        dst[d + 11] = ((a20 * b03 + a21 * b13 + a22 * b23) >> 12) + a23;
     }
 
     private void parseMbac(byte[] data) {
@@ -400,10 +385,11 @@ public class Figure {
         }
 
         /* 1. Vertices */
-        vx = new int[nv]; vy = new int[nv]; vz = new int[nv];
+        vXyz = new short[nv * 3];
         if (vfmt == 1) {
             for (int i = 0; i < nv; i++) {
-                vx[i] = r.s16(); vy[i] = r.s16(); vz[i] = r.s16();
+                int o = i * 3;
+                vXyz[o] = (short) r.s16(); vXyz[o + 1] = (short) r.s16(); vXyz[o + 2] = (short) r.s16();
             }
         } else if (vfmt == 2) {
             int got = 0;
@@ -412,7 +398,8 @@ public class Figure {
                 int bits = V2_BITS[(chunk >> 6) & 3];
                 int cnt = (chunk & 0x3F) + 1;
                 for (int i = 0; i < cnt && got < nv; i++, got++) {
-                    vx[got] = r.sbits(bits); vy[got] = r.sbits(bits); vz[got] = r.sbits(bits);
+                    int o = got * 3;
+                    vXyz[o] = (short) r.sbits(bits); vXyz[o + 1] = (short) r.sbits(bits); vXyz[o + 2] = (short) r.sbits(bits);
                 }
             }
         } else {
@@ -422,20 +409,22 @@ public class Figure {
 
         /* 2. Normals */
         if (nfmt == 1) {
-            nx = new int[nv]; ny = new int[nv]; nz = new int[nv];
+            nXyz = new short[nv * 3];
             for (int i = 0; i < nv; i++) {
-                nx[i] = r.s16(); ny[i] = r.s16(); nz[i] = r.s16();
+                int o = i * 3;
+                nXyz[o] = (short) r.s16(); nXyz[o + 1] = (short) r.s16(); nXyz[o + 2] = (short) r.s16();
             }
         } else if (nfmt == 2) {
-            nx = new int[nv]; ny = new int[nv]; nz = new int[nv];
+            nXyz = new short[nv * 3];
             for (int i = 0; i < nv; i++) {
+                int o = i * 3;
                 int x = r.ubits(7);
                 if (x == 64) {
                     int type = r.ubits(3);
                     if (type > 5) type = 0;
-                    nz[i] = POOL_NORMALS[type];
-                    ny[i] = POOL_NORMALS[type + 1];
-                    nx[i] = POOL_NORMALS[type + 2];
+                    nXyz[o + 2] = (short) POOL_NORMALS[type];
+                    nXyz[o + 1] = (short) POOL_NORMALS[type + 1];
+                    nXyz[o]     = (short) POOL_NORMALS[type + 2];
                 } else {
                     int sx = (x << 25) >> 19;
                     int sy = (r.ubits(7) << 25) >> 19;
@@ -443,7 +432,7 @@ public class Figure {
                     int dq = 4096 * 4096 - sx * sx - sy * sy;
                     int sz = dq > 0 ? (int) Math.sqrt(dq) : 0;
                     if (sign == 1) sz = -sz;
-                    nx[i] = sx; ny[i] = sy; nz[i] = sz;
+                    nXyz[o] = (short) sx; nXyz[o + 1] = (short) sy; nXyz[o + 2] = (short) sz;
                 }
             }
         }
@@ -485,10 +474,10 @@ public class Figure {
                 palette[i] = 0xFF000000 | ((cr & 0xFF) << 16) | ((cg & 0xFF) << 8) | (cb & 0xFF);
             }
             int maxCTri = numPolyC3 + numPolyC4 * 2;
-            cTriV = new int[maxCTri * 3];
+            int[] rawCTriV = new int[maxCTri * 3];
             cTriPat = new int[maxCTri];
             cTriBucket = new byte[maxCTri];
-            cColorsArgb = new int[maxCTri * 3];
+            int[] rawCCols = new int[maxCTri * 3];
             cTriCount = 0;
             cBucketMask = 0;
             for (int i = 0; i < numPolyC3; i++) {
@@ -500,8 +489,8 @@ public class Figure {
                 int col = (cid >= 0 && cid < palette.length) ? palette[cid] : 0xFFFFFFFF;
                 if (a < nv && b < nv && c < nv) {
                     int o = cTriCount * 3;
-                    cTriV[o] = a; cTriV[o + 1] = b; cTriV[o + 2] = c;
-                    cColorsArgb[o] = col; cColorsArgb[o + 1] = col; cColorsArgb[o + 2] = col;
+                    rawCTriV[o] = a; rawCTriV[o + 1] = b; rawCTriV[o + 2] = c;
+                    rawCCols[o] = col; rawCCols[o + 1] = col; rawCCols[o + 2] = col;
                     cTriPat[cTriCount] = polyCPat[i];
                     cTriBucket[cTriCount] = bkt;
                     cTriCount++;
@@ -517,35 +506,90 @@ public class Figure {
                 int pat = polyCPat[numPolyC3 + i];
                 if (a < nv && b < nv && c < nv && d < nv) {
                     int o = cTriCount * 3;
-                    cTriV[o] = a; cTriV[o + 1] = b; cTriV[o + 2] = c;
-                    cColorsArgb[o] = col; cColorsArgb[o + 1] = col; cColorsArgb[o + 2] = col;
+                    rawCTriV[o] = a; rawCTriV[o + 1] = b; rawCTriV[o + 2] = c;
+                    rawCCols[o] = col; rawCCols[o + 1] = col; rawCCols[o + 2] = col;
                     cTriPat[cTriCount] = pat;
                     cTriBucket[cTriCount] = bkt;
                     cTriCount++;
                     o = cTriCount * 3;
                     /* MBAC quads use Z-strip order (a,b,c,d): tris are (a,b,c) and (b,d,c) */
-                    cTriV[o] = b; cTriV[o + 1] = d; cTriV[o + 2] = c;
-                    cColorsArgb[o] = col; cColorsArgb[o + 1] = col; cColorsArgb[o + 2] = col;
+                    rawCTriV[o] = b; rawCTriV[o + 1] = d; rawCTriV[o + 2] = c;
+                    rawCCols[o] = col; rawCCols[o + 1] = col; rawCCols[o + 2] = col;
                     cTriPat[cTriCount] = pat;
                     cTriBucket[cTriCount] = bkt;
                     cTriCount++;
                 }
             }
-            cVertCount = cTriCount * 3;
+            int rawCN = cTriCount * 3;
+            cTriIdx = new short[rawCN];
+            cIndicesU16 = new short[rawCN];
+            if (rawCN > 0) {
+                int cap = 16;
+                while (cap < rawCN * 2) cap <<= 1;
+                int mask = cap - 1;
+                int[] ht = new int[cap];
+                int[] tmpV = new int[rawCN];
+                int[] tmpCol = new int[rawCN];
+                int uCnt = 0;
+                for (int i = 0; i < rawCN; i++) {
+                    int vi = rawCTriV[i];
+                    int col = rawCCols[i];
+                    int h = (vi * 0x9E3779B1) ^ col;
+                    h ^= (h >>> 16);
+                    int slot = h & mask;
+                    int found = -1;
+                    while (true) {
+                        int entry = ht[slot];
+                        if (entry == 0) break;
+                        int idx = entry - 1;
+                        if (tmpV[idx] == vi && tmpCol[idx] == col) {
+                            found = idx;
+                            break;
+                        }
+                        slot = (slot + 1) & mask;
+                    }
+                    if (found < 0) {
+                        if (uCnt >= 65535) {
+                            uCnt = -1;
+                            break;
+                        }
+                        found = uCnt++;
+                        tmpV[found] = vi;
+                        tmpCol[found] = col;
+                        ht[slot] = found + 1;
+                    }
+                    cTriIdx[i] = (short) found;
+                }
+                if (uCnt > 0) {
+                    cVertCount = uCnt;
+                    cTriV = new int[uCnt];
+                    cColorsArgb = new int[uCnt];
+                    System.arraycopy(tmpV, 0, cTriV, 0, uCnt);
+                    System.arraycopy(tmpCol, 0, cColorsArgb, 0, uCnt);
+                } else {
+                    cVertCount = rawCN;
+                    cTriV = rawCTriV;
+                    cColorsArgb = rawCCols;
+                    for (int i = 0; i < rawCN; i++) cTriIdx[i] = (short) i;
+                }
+            } else {
+                cVertCount = 0;
+                cTriV = rawCTriV;
+                cColorsArgb = rawCCols;
+            }
             cPosQ16 = new int[cVertCount * 3];
-            cNormsQ14 = (nx != null) ? new short[cVertCount * 3] : null;
-            cIndicesU16 = new short[cVertCount];
+            cNormsQ14 = (nXyz != null) ? new short[cVertCount * 3] : null;
         }
 
         /* 4. Textured polygons */
         int totalT = numPolyT3 + numPolyT4;
         if (totalT > 0) {
             int maxTTri = numPolyT3 + numPolyT4 * 2;
-            tTriV = new int[maxTTri * 3];
+            int[] rawTTriV = new int[maxTTri * 3];
             tTriPat = new int[maxTTri];
             tTriTex = new int[maxTTri];
             tTriBucket = new byte[maxTTri];
-            tUvPx = new int[maxTTri * 6];
+            int[] rawTUv = new int[maxTTri * 6];
             tTriCount = 0;
             tBucketMask = 0;
             if (pfmt == 3) {
@@ -564,10 +608,10 @@ public class Figure {
                     if (a < nv && b < nv && c < nv) {
                         int o = tTriCount * 3;
                         int uo = tTriCount * 6;
-                        tTriV[o] = a; tTriV[o + 1] = b; tTriV[o + 2] = c;
-                        tUvPx[uo] = u0; tUvPx[uo + 1] = v0;
-                        tUvPx[uo + 2] = u1; tUvPx[uo + 3] = v1;
-                        tUvPx[uo + 4] = u2; tUvPx[uo + 5] = v2;
+                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
+                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
+                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
+                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
                         tTriPat[tTriCount] = polyTPat[i];
                         tTriTex[tTriCount] = polyTTex[i];
                         tTriBucket[tTriCount] = bkt;
@@ -588,18 +632,18 @@ public class Figure {
                     if (a < nv && b < nv && c < nv && d < nv) {
                         int o = tTriCount * 3;
                         int uo = tTriCount * 6;
-                        tTriV[o] = a; tTriV[o + 1] = b; tTriV[o + 2] = c;
-                        tUvPx[uo] = u0; tUvPx[uo + 1] = v0;
-                        tUvPx[uo + 2] = u1; tUvPx[uo + 3] = v1;
-                        tUvPx[uo + 4] = u2; tUvPx[uo + 5] = v2;
+                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
+                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
+                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
+                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
                         tTriPat[tTriCount] = pat; tTriTex[tTriCount] = texIdx; tTriBucket[tTriCount] = bkt;
                         tTriCount++;
                         /* MBAC quads use Z-strip order (a,b,c,d): second tri is (b,d,c) */
                         o = tTriCount * 3; uo = tTriCount * 6;
-                        tTriV[o] = b; tTriV[o + 1] = d; tTriV[o + 2] = c;
-                        tUvPx[uo] = u1; tUvPx[uo + 1] = v1;
-                        tUvPx[uo + 2] = u3; tUvPx[uo + 3] = v3;
-                        tUvPx[uo + 4] = u2; tUvPx[uo + 5] = v2;
+                        rawTTriV[o] = b; rawTTriV[o + 1] = d; rawTTriV[o + 2] = c;
+                        rawTUv[uo] = u1; rawTUv[uo + 1] = v1;
+                        rawTUv[uo + 2] = u3; rawTUv[uo + 3] = v3;
+                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
                         tTriPat[tTriCount] = pat; tTriTex[tTriCount] = texIdx; tTriBucket[tTriCount] = bkt;
                         tTriCount++;
                     }
@@ -613,10 +657,10 @@ public class Figure {
                     int u0 = r.u8(), v0 = r.u8(), u1 = r.u8(), v1 = r.u8(), u2 = r.u8(), v2 = r.u8();
                     if (a < nv && b < nv && c < nv) {
                         int o = tTriCount * 3; int uo = tTriCount * 6;
-                        tTriV[o] = a; tTriV[o + 1] = b; tTriV[o + 2] = c;
-                        tUvPx[uo] = u0; tUvPx[uo + 1] = v0;
-                        tUvPx[uo + 2] = u1; tUvPx[uo + 3] = v1;
-                        tUvPx[uo + 4] = u2; tUvPx[uo + 5] = v2;
+                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
+                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
+                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
+                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
                         tTriBucket[tTriCount] = bkt;
                         tTriCount++;
                     }
@@ -629,32 +673,89 @@ public class Figure {
                     int u0 = r.u8(), v0 = r.u8(), u1 = r.u8(), v1 = r.u8(), u2 = r.u8(), v2 = r.u8(), u3 = r.u8(), v3 = r.u8();
                     if (a < nv && b < nv && c < nv && d < nv) {
                         int o = tTriCount * 3; int uo = tTriCount * 6;
-                        tTriV[o] = a; tTriV[o + 1] = b; tTriV[o + 2] = c;
-                        tUvPx[uo] = u0; tUvPx[uo + 1] = v0;
-                        tUvPx[uo + 2] = u1; tUvPx[uo + 3] = v1;
-                        tUvPx[uo + 4] = u2; tUvPx[uo + 5] = v2;
+                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
+                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
+                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
+                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
                         tTriBucket[tTriCount] = bkt;
                         tTriCount++;
                         o = tTriCount * 3; uo = tTriCount * 6;
-                        tTriV[o] = b; tTriV[o + 1] = d; tTriV[o + 2] = c;
-                        tUvPx[uo] = u1; tUvPx[uo + 1] = v1;
-                        tUvPx[uo + 2] = u3; tUvPx[uo + 3] = v3;
-                        tUvPx[uo + 4] = u2; tUvPx[uo + 5] = v2;
+                        rawTTriV[o] = b; rawTTriV[o + 1] = d; rawTTriV[o + 2] = c;
+                        rawTUv[uo] = u1; rawTUv[uo + 1] = v1;
+                        rawTUv[uo + 2] = u3; rawTUv[uo + 3] = v3;
+                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
                         tTriBucket[tTriCount] = bkt;
                         tTriCount++;
                     }
                 }
             }
-            tVertCount = tTriCount * 3;
+            int rawTN = tTriCount * 3;
+            tTriIdx = new short[rawTN];
+            tIndicesU16 = new short[rawTN];
+            if (rawTN > 0) {
+                int cap = 16;
+                while (cap < rawTN * 2) cap <<= 1;
+                int mask = cap - 1;
+                int[] ht = new int[cap];
+                int[] tmpV = new int[rawTN];
+                int[] tmpUv = new int[rawTN * 2];
+                int uCnt = 0;
+                for (int i = 0; i < rawTN; i++) {
+                    int vi = rawTTriV[i];
+                    int up = rawTUv[i * 2];
+                    int vp = rawTUv[i * 2 + 1];
+                    int h = (vi * 0x9E3779B1) ^ (up * 0x85EBCA6B) ^ vp;
+                    h ^= (h >>> 16);
+                    int slot = h & mask;
+                    int found = -1;
+                    while (true) {
+                        int entry = ht[slot];
+                        if (entry == 0) break;
+                        int idx = entry - 1;
+                        if (tmpV[idx] == vi && tmpUv[idx * 2] == up && tmpUv[idx * 2 + 1] == vp) {
+                            found = idx;
+                            break;
+                        }
+                        slot = (slot + 1) & mask;
+                    }
+                    if (found < 0) {
+                        if (uCnt >= 65535) {
+                            uCnt = -1;
+                            break;
+                        }
+                        found = uCnt++;
+                        tmpV[found] = vi;
+                        tmpUv[found * 2] = up;
+                        tmpUv[found * 2 + 1] = vp;
+                        ht[slot] = found + 1;
+                    }
+                    tTriIdx[i] = (short) found;
+                }
+                if (uCnt > 0) {
+                    tVertCount = uCnt;
+                    tTriV = new int[uCnt];
+                    tUvPx = new int[uCnt * 2];
+                    System.arraycopy(tmpV, 0, tTriV, 0, uCnt);
+                    System.arraycopy(tmpUv, 0, tUvPx, 0, uCnt * 2);
+                } else {
+                    tVertCount = rawTN;
+                    tTriV = rawTTriV;
+                    tUvPx = rawTUv;
+                    for (int i = 0; i < rawTN; i++) tTriIdx[i] = (short) i;
+                }
+            } else {
+                tVertCount = 0;
+                tTriV = rawTTriV;
+                tUvPx = rawTUv;
+            }
             tPosQ16 = new int[tVertCount * 3];
-            tNormsQ14 = (nx != null) ? new short[tVertCount * 3] : null;
-            tIndicesU16 = new short[tVertCount];
+            tNormsQ14 = (nXyz != null) ? new short[tVertCount * 3] : null;
         }
         r.clearCache();
 
         /* 5. Bones */
-        wx = new int[nv]; wy = new int[nv]; wz = new int[nv];
-        if (nx != null) { wnx = new short[nv]; wny = new short[nv]; wnz = new short[nv]; }
+        wXyz = new int[nv * 3];
+        if (nXyz != null) { wnXyz = new short[nv * 3]; }
 
         if (nb > 0 && r.pos + nb * 28 <= data.length) {
             boneSegVerts = new int[nb];
