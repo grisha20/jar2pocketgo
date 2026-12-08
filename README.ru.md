@@ -29,33 +29,35 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 ```
 
 ### Возможности рантайма
-- **Без JVM:** компиляция TeaVM C99 (`all.c`) в компактный 16-битный **Thumb-1** (`thumb-linux-musleabi` с `-m`, `teavm_sparse_callsites[]`, вырезанием мёртвых call-site и `MADV_DONTNEED`) и линковка по EABI с 32-битным **ARMv5TE (`-marm`)** рантаймом 2D/3D, плюс встроенный zero-cost профилировщик **`MIDP_PROFILE=1`**.
-- **Софтверный 3D-растеризатор (`libmidp_3d.a`):** субпиксельные координаты `Q28.4`, трансформации в `Q16.16`, Z-буфер, аппроксимация `1/w` через `CLZ`, вершинный кэш, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
+- **Нативный AOT без JVM:** TeaVM переводит байткод в компактный 16-битный **Thumb-1** (`all.c`), который линкуется с 32-битным целочисленным рантаймом **ARMv5TE (`-marm`)** (возврат памяти `MADV_DONTNEED`, сборка пула `MidpImage` при полном GC и профилировщик `MIDP_PROFILE=1`).
+- **Целочисленный софтверный 3D (`libmidp_3d.a`):** субпиксельный растеризатор `Q28.4`, трансформации в `Q16.16`, Z-буфер, перспективная коррекция на базе `CLZ`, вершинный кэш, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
 - **3D и вендорные API:**
-  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный загрузчик `.m3g` (`Loader` с zlib), `Camera`, `Fog`, ключевая анимация.
-  - **Mascot Capsule v3:** парсер `.mbac` (v2–v5), `.mtra` (v2–v5) `ActionTable` со скелетным скиннингом костей, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`, `BLEND_ADD`, `BLEND_SUB`, backface culling).
-  - **2D и остальное:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + PCM WAV + `playTone`.
-- **Поддержка портретных игр `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `fit` и режим `ROT90` (1:1 во весь экран с автоповоротом крестовины).
+  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный `Loader` `.m3g` (с zlib), `Camera`, `Fog`, ключевая анимация.
+  - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) скелетный скиннинг, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
+  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + WAV + `playTone`.
+- **Портретные игры `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `FIT` и полноэкранный `ROT90` с автоповоротом крестовины.
 
 ---
 
 ## Проверенные игры
 
-| Игра | Движок / API | Экран | Результат | Примечания |
+| Игра | Движок / API | Экран | PocketGo v1 | Примечания |
 | :--- | :--- | :--- | :--- | :--- |
-| **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, фан HD-мод) | 320×240 | **31–33 FPS в среднем на PocketGo v1** | Фанатский HD-мод (`ae-mods.ru`, **не** оригинальная версия; текстуры `512×512 RGBA`) с перспективной коррекцией 16/32px. Реальная консоль (`720 МГц`, `~6.7 МБ VmRSS`): `31–33 FPS` в среднем, `18–19 FPS` в тяжёлых сценах с домами и группой NPC у костра (`18–20 FPS` на `408 МГц`) |
-| **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS на PocketGo v1** | Замер на реальной консоли (`clock=702` в ярлыке `gmenu2x`); до оптимизаций было `28–33 FPS` |
-| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–33 FPS на PocketGo v1** | Замер на реальной консоли (`696–720 МГц`, **`1270 КБ` ELF `-46.5%`**, `-64.8% RW_DATA`, `~19.6 МБ VmPeak`, `30–33 FPS` в лимите спавна / `25–29 FPS` на плотном рельефе, `0` потерь от Thumb-1); субпиксельный растеризатор `Q28.4`, `WRAP_CLAMP`, FPS-раскладка на `SELECT`-комбинациях ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), сохранение/загрузка миров через `RecordStore.listRecordStores()`, M3G `Background` image/crop и `Image2D.set`, фиксы TeaVM `TypeInferer` и 8-байтного выравнивания кучи ARM32 |
-| **Racing Time 2** | Порт с LG GD330 ARM → J2ME / M3G | 240×320 | **10.8 FPS пик / 3.1–4.7 FPS в городе на PocketGo v1** | Замер на реальной консоли (`720 МГц`): Thumb-1 `all.c`, `-m`, `teavm_sparse_callsites[]`, вырезание мёртвых call-site, `MADV_DONTNEED` и целочисленные Q16/Q32 пути M3G сжали ELF **`3200 → 1163 КБ` (`-63.7%`)** и `VmSwap` **`8.9 → 3.3 МБ`** с **`0` своп-фолтов** в гонке (вместо `6.7 FPS` пика и `0.1–0.4 FPS` в плотном городе/тоннеле); регистробезопасный `SimpleFileNameProvider` и реестр `Class.forName`/`newInstance` |
-| **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` сцен) | 320×240 | Проверено на host (`103–111 FPS`), ELF собран | Полный бинарный `.m3g` `Loader` + автосинтез заглушек вырезанных онлайн-классов |
-| **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` сцены) | 320×240 | Проверено на host (`~111 FPS`), ELF собран | Собирается с первой попытки без правок |
-| **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Проверено на host (`~32 FPS` лимит игры), ELF собран | Полная иерархия костей `.mbac` и таймеры `MidpTimer` |
-| **Devil May Cry 3D** | Mascot Capsule v3 (26 `.mbac`, 16 `.mtra`) | 240×320 | Проверено на host (`18.4 FPS` лимит игры), ELF собран | Скиннинг 123 костей Данте, пополигонные бакеты смешивания, backface culling |
-| **Tomb Raider: Underworld** | EA / Metaflow / M3G (JSR-184, `SkinnedMesh`) | 360×400 | Проверено на host (`32–37 FPS`), ELF собран | Скиннинг костей `SkinnedMesh` в `Q16.16`, `SLERP`-кватернионы, профиль `360×400` (`6 MB` heap) в `quirks.json` |
-| **Driver: L.A. Undercover** | Gameloft 2.5D / `fillTriangle` / Nokia UI | 240×320 | Проверено на host (`16.1 FPS` лимит игры), ELF собран | Фикс `setjmp`/`volatile` spill-указателей TeaVM (`stack.h` + пост-обработка) и `-fwrapv` для смешивания RGB |
-| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Проверено на host, ELF собран | Увеличен пул изображений (`MIDP_MAX_IMAGES = 8192`) + фикс цвета `-fwrapv` (без бирюзовой каймы) |
-| **FIFA 11** | MIDP 2.0 / LCDUI | 320×240 | Проверено на host (`~62–64 FPS`), ELF собран | Переназначены клавиши в `game.cfg` (`Y=48`, `R1=42`) |
-| **Тест-сьют (`01`–`07`)** | `gfx`, `input-threads`, `rms-pak`, `nokia-ui`, `forms-audio`, `m3g-3d`, `mascot-3d` | 240×320 | **7/7 PASS** (`host` и `miyoo`) | Автопроверка 2D, потоков/GC, `PAK0`/`RMS0`, M3G и Mascot Capsule |
+| **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 МБ RSS, 0 swap |
+| **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 МБ RSS |
+| **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 МГц, Q20 LUT + вершинный кэш |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **31–33 FPS** | 6.7 МБ RSS, 18–19 у костра |
+| **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 МБ ELF, [раскладка](examples/mecraft-pocketgo/) |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **17–19 FPS** | 7.8 МБ RSS, скелетный скиннинг |
+| **Racing Time 2** | M3G (порт с LG GD330) | 240×320 | **3.1–10.8 FPS** | 1.16 МБ ELF, плотный трафик/город |
+| **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 МБ RSS, 0 swap |
+| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **14.2 FPS** | 6.7 МБ RSS, скиннинг 123 костей |
+| **FIFA 11** | MIDP 2.0 | 320×240 | **60 FPS** | 8.2 МБ RSS, полная скорость |
+| **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **37–47 FPS** | 7.4 МБ RSS, пул IMG 607 КБ |
+| **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **31–32 FPS** | 5.9 МБ RSS |
+| **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 5.2 МБ RSS, 0 swap (лимит игры) |
+
+> Все 13 игр замерены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
 
 ### Скриншоты
 

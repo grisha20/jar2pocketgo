@@ -596,7 +596,9 @@ public static class BuildPipeline
         StripDeadCallSites(cOutDir);
         FixTeaVmSleepPtrBug(cOutDir);
         FixTeaVmMonitorGcBug(cOutDir);
+        FixTeaVmGcFixHeapBug(cOutDir);
         InstrumentTeaVmGcProfiler(cOutDir);
+        HookNativeImageGc(cOutDir);
         FixTeaVmVolatileSpillPtrBug(cOutDir);
         FixTeaVmArm32AlignmentBug(cOutDir);
         FixTeaVmJavaShiftSemantics(cOutDir);
@@ -1047,6 +1049,37 @@ public static class BuildPipeline
         }
     }
 
+    // TeaVM 0.14.1 C backend GC bug fix: teavm_gc_fixHeap() only checked sfld_otr_GC_freeChunks > 0
+    // and omitted checking currentChunk against currentChunkLimit. When an allocation exact-fits a
+    // free chunk, currentChunk == currentChunkLimit points at the next live object, so System.gc()
+    // overwrites its TeaVM_Object header/hash with {0, 0} and SIGSEGVs in GC_markObjectData.
+    private static void FixTeaVmGcFixHeapBug(string cOutDir)
+    {
+        string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
+        string gcC = ResolveRuntimeCFile(runtimeClassesDir, "@ug@uc.c", "GC.c");
+        if (!File.Exists(gcC)) return;
+
+        string txt = File.ReadAllText(gcC).Replace("\r\n", "\n");
+        int fnStart = txt.IndexOf("void teavm_gc_fixHeap()", StringComparison.Ordinal);
+        if (fnStart < 0) return;
+        int fnEnd = txt.IndexOf("\n}", fnStart, StringComparison.Ordinal);
+        if (fnEnd <= fnStart) return;
+
+        string body = txt.Substring(fnStart, fnEnd - fnStart);
+        const string oldCond = "    if ((sfld_otr_GC_freeChunks > INT32_C(0))) {";
+        if (body.Contains(oldCond, StringComparison.Ordinal))
+        {
+            string fixedBody = body.Replace(
+                oldCond,
+                "    if ((sfld_otr_GC_freeChunks > INT32_C(0)) && (((uintptr_t) sfld_otr_GC_currentChunk + sizeof(cls_otr_FreeChunk)) <= (uintptr_t) sfld_otr_GC_currentChunkLimit)) {");
+            if (fixedBody != body)
+            {
+                txt = string.Concat(txt.AsSpan(0, fnStart), fixedBody, txt.AsSpan(fnEnd));
+                File.WriteAllText(gcC, txt);
+            }
+        }
+    }
+
     private static void InstrumentTeaVmGcProfiler(string cOutDir)
     {
         string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
@@ -1059,6 +1092,85 @@ public static class BuildPipeline
         string updated = txt.Replace(
             "    meth_otr_GC_doCollectGarbage();",
             "    if (midp_profile_enabled()) { uint32_t _gc_t0 = midp_ticks_ms(); int32_t _gc_full = sfld_otr_GC_isFullGC; meth_otr_GC_doCollectGarbage(); midp_profile_add_gc(midp_ticks_ms() - _gc_t0, _gc_full); } else { meth_otr_GC_doCollectGarbage(); }");
+        if (updated != txt)
+        {
+            File.WriteAllText(gcC, updated);
+        }
+    }
+
+    // Couples TeaVM full garbage collection with native off-heap MidpImage reclamation so dead
+    // lcdui.Image / M3G Image2D / Mascot Texture handles release their native RGB565/alpha memory.
+    private static void HookNativeImageGc(string cOutDir)
+    {
+        string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
+        string gcC = ResolveRuntimeCFile(runtimeClassesDir, "@ug@uc.c", "GC.c");
+        if (!File.Exists(gcC)) return;
+
+        string lcduiDir = Path.Combine(cOutDir, "classes", "javax", "microedition", "lcdui");
+        string imageH = Path.Combine(lcduiDir, "@uimage.h");
+        if (!File.Exists(imageH))
+        {
+            imageH = Path.Combine(lcduiDir, "Image.h");
+        }
+        if (!File.Exists(imageH)) return;
+
+        string imgHeaderTxt = File.ReadAllText(imageH);
+        var structMatch = Regex.Match(imgHeaderTxt, @"typedef\s+struct\s+(\w+)\s*\{");
+        var handleMatch = Regex.Match(imgHeaderTxt, @"int32_t\s+(fld_\w*handle\w*)\s*;");
+        var clsMatch = Regex.Match(imgHeaderTxt, @"extern\s+\w+\s+(\w+_Cls)\s*;");
+        if (!structMatch.Success || !handleMatch.Success || !clsMatch.Success) return;
+
+        string imgStruct = structMatch.Groups[1].Value;
+        string imgHandleField = handleMatch.Groups[1].Value;
+        string imgClsSymbol = clsMatch.Groups[1].Value;
+
+        string txt = File.ReadAllText(gcC).Replace("\r\n", "\n");
+        if (txt.Contains("midp_image_gc_sweep", StringComparison.Ordinal)) return;
+
+        string headerName = Path.GetFileName(imageH);
+        string incLine = $"#include \"../../../javax/microedition/lcdui/{headerName}\"\n";
+        string updated = txt;
+        if (updated.StartsWith("#include \"@ug@uc.h\"\n", StringComparison.Ordinal))
+        {
+            updated = "#include \"@ug@uc.h\"\n" + incLine + updated.Substring("#include \"@ug@uc.h\"\n".Length);
+        }
+        else if (updated.StartsWith("#include \"GC.h\"\n", StringComparison.Ordinal))
+        {
+            updated = "#include \"GC.h\"\n" + incLine + updated.Substring("#include \"GC.h\"\n".Length);
+        }
+        else
+        {
+            updated = incLine + updated;
+        }
+
+        updated = updated
+            .Replace(
+                "    meth_otr_GC_mark();\n",
+                "    if (sfld_otr_GC_isFullGC) { midp_image_gc_begin(); }\n    meth_otr_GC_mark();\n")
+            .Replace(
+                "    meth_otr_GC_sweep();\n",
+                "    if (sfld_otr_GC_isFullGC) { midp_image_gc_sweep(); }\n    meth_otr_GC_sweep();\n");
+
+        int mdIdx = updated.IndexOf("int32_t meth_otr_GC_markObjectData(", StringComparison.Ordinal);
+        if (mdIdx >= 0)
+        {
+            int mdEnd = updated.IndexOf("\n}", mdIdx, StringComparison.Ordinal);
+            if (mdEnd > mdIdx)
+            {
+                string body = updated.Substring(mdIdx, mdEnd - mdIdx);
+                var getClsRx = new Regex(@"(\n)([ \t]*)(\w+) = meth_otr_RuntimeClass_getClass\((\w+)\);");
+                var m = getClsRx.Match(body);
+                if (!m.Success) return;
+
+                string ind = m.Groups[2].Value;
+                string cls = m.Groups[3].Value;
+                string obj = m.Groups[4].Value;
+                string hookLine = $"\n{ind}if (sfld_otr_GC_isFullGC && {cls} == (void*) &{imgClsSymbol}) {{ midp_image_gc_mark(TEAVM_FIELD({obj}, {imgStruct}, {imgHandleField})); }}";
+                body = body.Insert(m.Index + m.Length, hookLine);
+                updated = string.Concat(updated.AsSpan(0, mdIdx), body, updated.AsSpan(mdEnd));
+            }
+        }
+
         if (updated != txt)
         {
             File.WriteAllText(gcC, updated);

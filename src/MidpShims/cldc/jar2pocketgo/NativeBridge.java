@@ -89,6 +89,9 @@ public final class NativeBridge {
     @Import(name = "midp_c_img_release") @Unmanaged
     public static native void cImgRelease(int handle);
 
+    @Import(name = "midp_c_img_should_gc") @Unmanaged
+    public static native int cImgShouldGc();
+
     @Import(name = "midp_c_img_width") @Unmanaged
     public static native int cImgWidth(int handle);
 

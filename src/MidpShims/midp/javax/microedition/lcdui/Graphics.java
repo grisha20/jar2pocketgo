@@ -17,9 +17,19 @@ public class Graphics {
 
     /* Native state array: [handle, tx, ty, clipX, clipY, clipW, clipH, argb, stroke, fontId] */
     private final int[] state = new int[10];
+    private final Image owner;
     private Font font = Font.getDefaultFont();
 
     public Graphics(int imageHandle) {
+        this(imageHandle, null);
+    }
+
+    Graphics(Image owner) {
+        this(owner.internalHandle(), owner);
+    }
+
+    private Graphics(int imageHandle, Image owner) {
+        this.owner = owner;
         state[0] = imageHandle;
         int w = imageHandle == 0 ? NativeBridge.cVirtWidth() : NativeBridge.cImgWidth(imageHandle);
         int h = imageHandle == 0 ? NativeBridge.cVirtHeight() : NativeBridge.cImgHeight(imageHandle);

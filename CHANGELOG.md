@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.5 — 2026-12-08
+
+### GC-Coupled Native Image Reclamation & TeaVM `fixHeap` Fix
+- Added mark-and-sweep reclamation for native off-heap `MidpImage` surfaces coupled to TeaVM full GC (`midp_image.c`, `Image.java`, `Graphics.java`, `HookNativeImageGc` in `BuildPipeline.cs`), with adaptive thresholds (`2 MB` / `512` handles, `250 ms` cooldown), `System.gc()` retry on allocation failure, and array root retention (`Image.java`).
+  - *Miami Nights 2* (`320×240` E71, PocketGo v1 `696 MHz`): native `IMG` pool dropped from `4289 KB (5627)` to **`607 KB (448)`** (`7.1×` less pixel memory), reducing `VmSwap` from `3.4 MB` to `0.19 MB` (`40.4 FPS`).
+- Fixed TeaVM 0.14.1 C backend `teavm_gc_fixHeap()` heap corruption (`FixTeaVmGcFixHeapBug` in `BuildPipeline.cs`): missing bounds check against `currentChunkLimit` allowed `System.gc()` after exact-fit chunk allocations to overwrite the next live object's header with `{0, 0}` and `SIGSEGV` in `GC_markObjectData` (fixing *Asphalt 4* track-load crash).
+- Verified all 13 listed J2ME games on real **BittBoy PocketGo v1** hardware (`696–720 MHz`, `MiyooCFW 2.0.0-beta`), plus `7/7 PASS` on `test-suite` (`host` & `miyoo`), and streamlined the `Tested Games` table in `README.md` and `README.ru.md`.
+
 ## v0.2.4 — 2026-12-08
 
 ### ARMv5TE Java Shift Semantics Fix

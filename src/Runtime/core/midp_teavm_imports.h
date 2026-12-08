@@ -34,6 +34,10 @@ int32_t midp_c_img_create_rgb(void *argb, int32_t w, int32_t h, int32_t process_
 int32_t midp_c_img_create_region(int32_t src_handle, int32_t x, int32_t y,
                                  int32_t w, int32_t h, int32_t transform);
 void midp_c_img_release(int32_t handle);
+void midp_image_gc_begin(void);
+void midp_image_gc_mark(int32_t handle);
+void midp_image_gc_sweep(void);
+int32_t midp_c_img_should_gc(void);
 int32_t midp_c_img_width(int32_t handle);
 int32_t midp_c_img_height(int32_t handle);
 int32_t midp_c_img_is_mutable(int32_t handle);

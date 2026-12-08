@@ -29,33 +29,35 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 ```
 
 ### Runtime Highlights
-- **No JVM overhead:** compiles TeaVM C99 (`all.c`) to compact 16-bit **Thumb-1** (`thumb-linux-musleabi`, with `-m`, `teavm_sparse_callsites[]`, stripped dead callsites, `MADV_DONTNEED` heap uncommit) linked via EABI interworking against 32-bit **ARMv5TE (`-marm`)** 2D/3D runtime libraries, plus zero-cost env-gated **`MIDP_PROFILE=1`** telemetry.
-- **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer with `Q16.16` transforms, Z-buffer, `CLZ`-based perspective approximation, vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
+- **Native AOT, no JVM:** TeaVM compiles game bytecode to compact 16-bit **Thumb-1** (`all.c`) linked with a 32-bit **ARMv5TE (`-marm`)** fixed-point runtime (`MADV_DONTNEED` heap uncommit, GC-coupled `MidpImage` reclamation, and env-gated `MIDP_PROFILE=1` telemetry).
+- **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer, `Q16.16` transforms, Z-buffer, `CLZ`-based perspective correction, vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
 - **3D & Vendor APIs:**
-  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (with zlib decompression), `Camera`, `Fog`, keyframe animation.
-  - **Mascot Capsule v3:** `.mbac` (v2–v5) parser, `.mtra` (v2–v5) `ActionTable` skeletal bone skinning, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`, `BLEND_ADD`, `BLEND_SUB`, backface culling).
-  - **2D & Vendor:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI forms), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` binary persistence), 8-voice integer MIDI synthesizer + PCM WAV + `playTone`.
-- **Portrait 240×320 support:** 2×2 contrast-preserving RGB565 downscale (`fit` mode) and 1:1 `ROT90` mode with automatic D-Pad rotation.
+  - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh`, `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (zlib), `Camera`, `Fog`, keyframe animation.
+  - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) skeletal skinning, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
+  - **2D & Audio:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` saves), 8-voice integer MIDI synth + WAV + `playTone`.
+- **Portrait 240×320 games:** contrast-preserving 2×2 RGB565 downscale (`FIT`) and full-screen `ROT90` with automatic D-Pad rotation.
 
 ---
 
 ## Tested Games
 
-| Game | Engine / API | Screen | Status | Notes |
+| Game | Engine / API | Res | PocketGo v1 | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **S.T.A.L.K.E.R. Mobile HD** | Qplaze / M3G (JSR-184, fan HD mod) | 320×240 | **31–33 FPS avg on PocketGo v1** | Fan HD mod (`ae-mods.ru`, **not** the original low-res release; `512×512 RGBA` textures) with 16/32px perspective correction. Real hardware (`720 MHz`, `~6.7 MB VmRSS`): `31–33 FPS` avg, `18–19 FPS` in heavy campfire scenes with houses & NPCs (`18–20 FPS` at `408 MHz`) |
-| **Rally Master Pro 3D** | Fishlabs ABYSS / M3G (JSR-184) | 320×240 | **49–56 FPS on PocketGo v1** | Measured on real hardware (`clock=702` in `gmenu2x` shortcut); `28–33 FPS` before Q20 LUT & vertex cache optimizations |
-| **MeCraft** | MeCraft 2.2 / M3G (JSR-184) | 320×240 | **25–33 FPS on PocketGo v1** | Measured on real hardware (`696–720 MHz`, **`1270 KB` ELF `-46.5%`**, `-64.8% RW_DATA`, `~19.6 MB VmPeak`, `30–33 FPS` spawn cap / `25–29 FPS` heavy terrain, `0` Thumb-1 overhead); `Q28.4` subpixel rasterizer, `WRAP_CLAMP`, `SELECT`-chord FPS controls ([`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)), `RecordStore.listRecordStores()` world save/load, M3G `Background` image/crop & `Image2D.set`, TeaVM `TypeInferer` & ARM32 8-byte heap alignment fixes |
-| **Racing Time 2** | LG GD330 ARM binary → J2ME / M3G port | 240×320 | **10.8 FPS peak / 3.1–4.7 FPS dense city on PocketGo v1** | Measured on real hardware (`720 MHz`): Thumb-1 `all.c`, `-m`, `teavm_sparse_callsites[]`, stripped dead callsites, `MADV_DONTNEED`, and integer Q16/Q32 M3G paths cut ELF from **`3200 → 1163 KB` (`-63.7%`)** and `VmSwap` from **`8.9 → 3.3 MB`** with **`0` swap faults** during racing (up from `6.7 FPS` peak and `0.1–0.4 FPS` in dense city/tunnel); case-safe `SimpleFileNameProvider` & `Class.forName`/`newInstance` registry |
-| **Galaxy on Fire 2** | Fishlabs ABYSS / M3G (115 `.m3g` scenes) | 320×240 | Verified on host (`103–111 FPS`), ELF built | Binary `.m3g` `Loader` + synthesized stubs for stripped online classes |
-| **Deep 3D: Submarine Odyssey** | Fishlabs ABYSS / M3G (73 `.m3g` scenes) | 320×240 | Verified on host (`~111 FPS`), ELF built | Builds cleanly out of the box |
-| **Fly & Destroy 3D** | Mascot Capsule v3 (25 `.mbac`, 5 `.mtra`) | 320×240 | Verified on host (`~32 FPS` game cap), ELF built | Full `.mbac` skeletal hierarchy & `MidpTimer` support |
-| **Devil May Cry 3D** | Mascot Capsule v3 (26 `.mbac`, 16 `.mtra`) | 240×320 | Verified on host (`18.4 FPS` game cap), ELF built | 123-bone skeletal skinning, per-polygon material blend buckets, backface culling |
-| **Tomb Raider: Underworld** | EA / Metaflow / M3G (JSR-184, `SkinnedMesh`) | 360×400 | Verified on host (`32–37 FPS`), ELF built | `Q16.16` `SkinnedMesh` skeletal bone skinning, shortest-arc `SLERP`, `quirks.json` profile (`360×400`, `6 MB` heap) |
-| **Driver: L.A. Undercover** | Gameloft 2.5D scanlines / `fillTriangle` / Nokia UI | 240×320 | Verified on host (`16.1 FPS` game cap), ELF built | Fixed TeaVM `setjmp` volatile spill pointers (`stack.h` + post-pass) & `-fwrapv` red-channel RGB interpolation |
-| **Asphalt 4 (2D S40)** | Gameloft BSprite (2D OutRun) | 128×160 | Verified on host, ELF built | Expanded native image pool (`MIDP_MAX_IMAGES = 8192`) & `-fwrapv` RGB blend fix (no cyan border) |
-| **FIFA 11** | MIDP 2.0 / LCDUI | 320×240 | Verified on host (`~62–64 FPS`), ELF built | Custom keymap in `game.cfg` (`Y=48`, `R1=42`) |
-| **Synthetic Test Suite (`01`–`07`)** | `gfx`, `input-threads`, `rms-pak`, `nokia-ui`, `forms-audio`, `m3g-3d`, `mascot-3d` | 240×320 | **7/7 PASS** (`host` & `miyoo`) | Regression suite covering 2D, threads/GC, `PAK0`/`RMS0`, M3G, Mascot Capsule |
+| **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 MB RSS, 0 swap |
+| **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 MB RSS |
+| **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 MHz, Q20 LUT + vertex cache |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (ae-mods.ru HD mod) | 320×240 | **31–33 FPS** | 6.7 MB RSS, 18–19 heavy campfire |
+| **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 MB ELF, [controls](examples/mecraft-pocketgo/) |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **17–19 FPS** | 7.8 MB RSS, skeletal skinning |
+| **Racing Time 2** | M3G (LG GD330 port) | 240×320 | **3.1–10.8 FPS** | 1.16 MB ELF, dense city geometry |
+| **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 MB RSS, 0 swap |
+| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **14.2 FPS** | 6.7 MB RSS, 123-bone skinning |
+| **FIFA 11** | MIDP 2.0 | 320×240 | **60 FPS** | 8.2 MB RSS, full speed |
+| **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **37–47 FPS** | 7.4 MB RSS, 607 KB IMG pool |
+| **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **31–32 FPS** | 5.9 MB RSS |
+| **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 5.2 MB RSS, 0 swap (game cap) |
+
+> Measured on real **BittBoy PocketGo v1** hardware (`MiyooCFW 2.0.0-beta`, `696–720 MHz`); `01`–`07` synthetic regression suite passes **7/7** on both `--target host` and `--target miyoo`. Note: *S.T.A.L.K.E.R. Mobile HD* above is the fan-made `ae-mods.ru` HD mod, not the original low-res release.
 
 ### Screenshots
 

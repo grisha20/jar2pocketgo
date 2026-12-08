@@ -119,6 +119,10 @@ void midp_c_img_release(int32_t handle) {
     midp_image_release(handle);
 }
 
+int32_t midp_c_img_should_gc(void) {
+    return midp_image_should_gc() ? 1 : 0;
+}
+
 int32_t midp_c_img_width(int32_t handle) {
     const MidpImage *im = midp_image_get(handle);
     return im ? im->width : 0;

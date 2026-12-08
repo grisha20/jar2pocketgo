@@ -68,7 +68,7 @@ typedef struct MidpImage {
     uint8_t alpha_mode; /* MidpAlphaMode */
     uint8_t is_mutable;
     uint8_t in_use;
-    uint8_t reserved;
+    uint8_t gc_mark;
 } MidpImage;
 
 typedef struct MidpGraphics {
@@ -114,6 +114,10 @@ int32_t midp_image_create_from_rgb(const int32_t *argb, int32_t w, int32_t h, bo
 int32_t midp_image_create_region(int32_t src_handle, int32_t x, int32_t y,
                                  int32_t w, int32_t h, int32_t transform);
 void midp_image_release(int32_t handle);
+void midp_image_gc_begin(void);
+void midp_image_gc_mark(int32_t handle);
+void midp_image_gc_sweep(void);
+bool midp_image_should_gc(void);
 const MidpImage *midp_image_get(int32_t handle);
 void midp_image_get_rgb(int32_t handle, int32_t *dst_argb, int32_t offset,
                         int32_t scanlength, int32_t x, int32_t y, int32_t w, int32_t h);

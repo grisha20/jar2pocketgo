@@ -31,6 +31,9 @@ static MidpImage g_images[MIDP_MAX_IMAGES];
 static uint32_t g_pool_bytes = 0;
 static uint32_t g_pool_count = 0;
 static int32_t g_alloc_cursor = 1;
+static uint32_t g_gc_next_bytes = 2u * 1024u * 1024u;
+static uint32_t g_gc_next_count = 512u;
+static uint32_t g_gc_last_ms = 0u;
 
 /* Virtual screen surface lives in slot 0 */
 MidpImage *midp_image_slot_mut(int32_t handle) {
@@ -96,6 +99,48 @@ void midp_image_shutdown_all(void) {
     }
     g_pool_bytes = 0;
     g_pool_count = 0;
+    g_gc_next_bytes = 2u * 1024u * 1024u;
+    g_gc_next_count = 512u;
+    g_gc_last_ms = 0u;
+}
+
+void midp_image_gc_begin(void) {
+    for (int32_t i = 1; i < MIDP_MAX_IMAGES; i++) {
+        g_images[i].gc_mark = 0;
+    }
+}
+
+void midp_image_gc_mark(int32_t handle) {
+    if (handle > 0 && handle < MIDP_MAX_IMAGES && g_images[handle].in_use) {
+        g_images[handle].gc_mark = 1;
+    }
+}
+
+void midp_image_gc_sweep(void) {
+    for (int32_t i = 1; i < MIDP_MAX_IMAGES; i++) {
+        if (g_images[i].in_use && !g_images[i].gc_mark) {
+            midp_image_release(i);
+        }
+    }
+    uint32_t byte_headroom = g_pool_bytes / 2u;
+    if (byte_headroom < 1024u * 1024u) byte_headroom = 1024u * 1024u;
+    if (byte_headroom > 2u * 1024u * 1024u) byte_headroom = 2u * 1024u * 1024u;
+    g_gc_next_bytes = g_pool_bytes + byte_headroom;
+
+    uint32_t count_headroom = g_pool_count / 2u;
+    if (count_headroom < 256u) count_headroom = 256u;
+    if (count_headroom > 1024u) count_headroom = 1024u;
+    uint32_t next_count = g_pool_count + count_headroom;
+    uint32_t cap_count = (uint32_t)(MIDP_MAX_IMAGES - 64);
+    g_gc_next_count = (next_count < cap_count) ? next_count : cap_count;
+    g_gc_last_ms = midp_ticks_ms();
+}
+
+bool midp_image_should_gc(void) {
+    if (g_pool_count >= (uint32_t)(MIDP_MAX_IMAGES - 64)) return true;
+    if (g_pool_bytes < g_gc_next_bytes && g_pool_count < g_gc_next_count) return false;
+    if (g_gc_last_ms == 0u) return true;
+    return (midp_ticks_ms() - g_gc_last_ms) >= 250u;
 }
 
 void midp_image_release(int32_t handle) {
@@ -131,6 +176,7 @@ int32_t midp_image_create_mutable(int32_t w, int32_t h, uint16_t fill_rgb565) {
     img->alpha_mode = MIDP_ALPHA_OPAQUE;
     img->is_mutable = 1;
     img->in_use = 1;
+    img->gc_mark = 1;
 
     g_pool_bytes += calc_img_bytes(img);
     g_pool_count++;
@@ -199,6 +245,7 @@ int32_t midp_image_create_from_encoded(const uint8_t *data, int32_t len) {
     img->alpha_mode = (uint8_t)mode;
     img->is_mutable = 0;
     img->in_use = 1;
+    img->gc_mark = 1;
 
     g_pool_bytes += calc_img_bytes(img);
     g_pool_count++;
@@ -245,6 +292,7 @@ int32_t midp_image_create_from_rgb(const int32_t *argb, int32_t w, int32_t h,
     img->alpha_mode = (uint8_t)mode;
     img->is_mutable = 0;
     img->in_use = 1;
+    img->gc_mark = 1;
 
     g_pool_bytes += calc_img_bytes(img);
     g_pool_count++;
@@ -306,6 +354,7 @@ int32_t midp_image_create_region(int32_t src_handle, int32_t x, int32_t y,
     img->alpha_mode = src->alpha_mode;
     img->is_mutable = 0;
     img->in_use = 1;
+    img->gc_mark = 1;
 
     g_pool_bytes += calc_img_bytes(img);
     g_pool_count++;
