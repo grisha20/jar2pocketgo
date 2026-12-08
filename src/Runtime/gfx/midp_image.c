@@ -155,6 +155,13 @@ void midp_image_release(int32_t handle) {
     }
     free(img->rgb565);
     free(img->alpha);
+    if (img->tex_mip != NULL) {
+        for (int32_t k = 0; k < 3; k++) {
+            free(img->tex_mip->rgb565[k]);
+            free(img->tex_mip->alpha[k]);
+        }
+        free(img->tex_mip);
+    }
     memset(img, 0, sizeof(*img));
 }
 

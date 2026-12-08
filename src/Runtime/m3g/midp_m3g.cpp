@@ -189,23 +189,50 @@ inline uint16_t pack_565(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 inline uint16_t blend_rgb565_a8(uint16_t fg, uint16_t bg, uint8_t a) {
-    uint32_t alpha = static_cast<uint32_t>(a);
-    uint32_t inv_a = 255u - alpha;
-    uint32_t frb = ((static_cast<uint32_t>(fg) & 0xF800u) << 5) | (static_cast<uint32_t>(fg) & 0x001Fu);
-    uint32_t brb = ((static_cast<uint32_t>(bg) & 0xF800u) << 5) | (static_cast<uint32_t>(bg) & 0x001Fu);
-    uint32_t rb = (frb * alpha + brb * inv_a + 0x00800080u) >> 8;
-    uint32_t fg_g = static_cast<uint32_t>(fg) & 0x07E0u;
-    uint32_t bg_g = static_cast<uint32_t>(bg) & 0x07E0u;
-    uint32_t g = ((fg_g * alpha + bg_g * inv_a + (128u << 5)) >> 8) & 0x07E0u;
-    return static_cast<uint16_t>(((rb >> 5) & 0xF800u) | g | (rb & 0x001Fu));
+    uint32_t a5 = (static_cast<uint32_t>(a) + 4u) >> 3;
+    if (a5 == 0u) return bg;
+    if (a5 >= 32u) return fg;
+    uint32_t inv5 = 32u - a5;
+    uint32_t f_grb = (static_cast<uint32_t>(fg) | (static_cast<uint32_t>(fg) << 16)) & 0x07E0F81Fu;
+    uint32_t b_grb = (static_cast<uint32_t>(bg) | (static_cast<uint32_t>(bg) << 16)) & 0x07E0F81Fu;
+    uint32_t res = ((f_grb * a5 + b_grb * inv5) >> 5) & 0x07E0F81Fu;
+    return static_cast<uint16_t>(res | (res >> 16));
 }
 
 inline uint16_t scale_rgb565_a8(uint16_t c, uint8_t a) {
-    uint32_t alpha = static_cast<uint32_t>(a);
-    uint32_t rb = (((static_cast<uint32_t>(c) & 0xF800u) << 5) | (static_cast<uint32_t>(c) & 0x001Fu));
-    rb = (rb * alpha + 0x00800080u) >> 8;
-    uint32_t g = (((static_cast<uint32_t>(c) & 0x07E0u) * alpha + (128u << 5)) >> 8) & 0x07E0u;
-    return static_cast<uint16_t>(((rb >> 5) & 0xF800u) | g | (rb & 0x001Fu));
+    uint32_t a5 = (static_cast<uint32_t>(a) + 4u) >> 3;
+    if (a5 == 0u) return 0u;
+    if (a5 >= 32u) return c;
+    uint32_t grb = (static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 16)) & 0x07E0F81Fu;
+    uint32_t res = ((grb * a5) >> 5) & 0x07E0F81Fu;
+    return static_cast<uint16_t>(res | (res >> 16));
+}
+
+static inline uint16_t add_sat_565(uint16_t bg, uint16_t fg) {
+    uint32_t r = (bg & 0xF800u) + (fg & 0xF800u);
+    if (r > 0xF800u) r = 0xF800u;
+    uint32_t g = (bg & 0x07E0u) + (fg & 0x07E0u);
+    if (g > 0x07E0u) g = 0x07E0u;
+    uint32_t b = (bg & 0x001Fu) + (fg & 0x001Fu);
+    if (b > 0x001Fu) b = 0x001Fu;
+    return static_cast<uint16_t>(r | g | b);
+}
+
+static inline void fill_span_565(uint16_t *dst, int32_t count, uint16_t c565) {
+    if (count <= 0) return;
+    if (reinterpret_cast<uintptr_t>(dst) & 2u) {
+        *dst++ = c565;
+        count--;
+    }
+    uint32_t c32 = static_cast<uint32_t>(c565) | (static_cast<uint32_t>(c565) << 16);
+    uint32_t *p32 = reinterpret_cast<uint32_t *>(dst);
+    while (count >= 2) {
+        *p32++ = c32;
+        count -= 2;
+    }
+    if (count > 0) {
+        *reinterpret_cast<uint16_t *>(p32) = c565;
+    }
 }
 
 inline int32_t ceil_pixel_center_q4(int32_t v_q4) {
@@ -323,6 +350,25 @@ inline void edge_step(EdgeDDA &e, bool has_tex, bool persp, bool need_rgb) {
     }
 }
 
+struct RasterParams;
+
+struct ChunkUVZ {
+    int32_t count;
+    int32_t z, dz;
+    int32_t u, du;
+    int32_t v, dv;
+};
+
+struct ChunkRGB {
+    int32_t r, dr;
+    int32_t g, dg;
+    int32_t b, db;
+    bool flat_rgb;
+    bool gray_rgb;
+};
+
+using ChunkFn = void (*)(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st);
+
 struct RasterParams {
     MidpImage *dst;
     uint16_t *zbuf;
@@ -332,6 +378,8 @@ struct RasterParams {
     int32_t cx1;
     const uint16_t *tex_px;
     const uint8_t *tex_alpha;
+    const MidpTexMip *mip;
+    ChunkFn chunk_fn;
     int32_t tex_w;
     int32_t tex_h;
     uint32_t w_mask;
@@ -345,8 +393,130 @@ struct RasterParams {
     bool z_write;
     bool clamp_s;
     bool clamp_t;
-    int32_t fast_path; /* 0=general, 1..7=PoT repeat, 8=PoT clamp opaque ZRW, 9=PoT clamp alpha ZRW */
+    bool use_colorkey;
+    uint8_t mip_max;
+    int32_t fast_path; /* 0=general, 1..7=PoT repeat, 8..9=PoT clamp ZRW, 10=PoT ADD, 11=PoT clamp alpha ZRO */
 };
+
+static inline void ensure_tex_mip(MidpImage *tex) {
+    if (!tex || tex->is_mutable || tex->tex_mip != nullptr) return;
+    if (!tex->rgb565 || tex->width <= 0 || tex->height <= 0) return;
+    if ((tex->width & (tex->width - 1)) != 0 || (tex->height & (tex->height - 1)) != 0) return;
+
+    MidpTexMip *m = static_cast<MidpTexMip *>(calloc(1, sizeof(MidpTexMip)));
+    if (!m) return;
+
+    if (tex->alpha && tex->alpha_mode == MIDP_ALPHA_BITMASK_1BIT) {
+        size_t npx = static_cast<size_t>(tex->width) * static_cast<size_t>(tex->height);
+        uint16_t *px = tex->rgb565;
+        const uint8_t *al = tex->alpha;
+        for (size_t i = 0; i < npx; i++) {
+            if (al[i] < 128u) {
+                px[i] = 0xF81Fu;
+            } else if (px[i] == 0xF81Fu) {
+                px[i] = 0xF81Eu;
+            }
+        }
+        m->has_colorkey = 1u;
+    }
+
+    if (tex->width >= 128 && tex->height >= 128) {
+        const uint16_t *src_px = tex->rgb565;
+        const uint8_t *src_a = tex->alpha;
+        int32_t sw = tex->width;
+        int32_t sh = tex->height;
+        bool need_alpha = (src_a != nullptr && !m->has_colorkey);
+
+        for (int k = 0; k < 3; k++) {
+            int32_t dw = sw >> 1;
+            int32_t dh = sh >> 1;
+            if (dw < 64 || dh < 64) break;
+            size_t dsz = static_cast<size_t>(dw) * static_cast<size_t>(dh);
+            uint16_t *dst_px = static_cast<uint16_t *>(malloc(dsz * sizeof(uint16_t)));
+            uint8_t *dst_a = need_alpha ? static_cast<uint8_t *>(malloc(dsz)) : nullptr;
+            if (!dst_px || (need_alpha && !dst_a)) {
+                free(dst_px);
+                free(dst_a);
+                break;
+            }
+
+            for (int32_t y = 0; y < dh; y++) {
+                const uint16_t *r0 = src_px + static_cast<size_t>(y * 2) * static_cast<size_t>(sw);
+                const uint16_t *r1 = r0 + sw;
+                uint16_t *dp = dst_px + static_cast<size_t>(y) * static_cast<size_t>(dw);
+                if (!src_a) {
+                    for (int32_t x = 0; x < dw; x++) {
+                        uint16_t c0 = r0[x * 2], c1 = r0[x * 2 + 1];
+                        uint16_t c2 = r1[x * 2], c3 = r1[x * 2 + 1];
+                        uint32_t rb = ((c0 & 0xF81Fu) + (c1 & 0xF81Fu) + (c2 & 0xF81Fu) + (c3 & 0xF81Fu) + 0x0802u) >> 2;
+                        uint32_t g = ((c0 & 0x07E0u) + (c1 & 0x07E0u) + (c2 & 0x07E0u) + (c3 & 0x07E0u) + 0x0040u) >> 2;
+                        dp[x] = static_cast<uint16_t>((rb & 0xF81Fu) | (g & 0x07E0u));
+                    }
+                } else if (m->has_colorkey) {
+                    for (int32_t x = 0; x < dw; x++) {
+                        uint16_t p[4] = { r0[x * 2], r0[x * 2 + 1], r1[x * 2], r1[x * 2 + 1] };
+                        uint32_t r = 0u, g = 0u, b = 0u, oc = 0u;
+                        for (int j = 0; j < 4; j++) {
+                            if (p[j] != 0xF81Fu) {
+                                r += (p[j] >> 11) & 0x1Fu;
+                                g += (p[j] >> 5) & 0x3Fu;
+                                b += p[j] & 0x1Fu;
+                                oc++;
+                            }
+                        }
+                        if (oc < 2u) {
+                            dp[x] = 0xF81Fu;
+                        } else {
+                            if (oc == 4u) { r = (r + 2u) >> 2; g = (g + 2u) >> 2; b = (b + 2u) >> 2; }
+                            else if (oc == 2u) { r = (r + 1u) >> 1; g = (g + 1u) >> 1; b = (b + 1u) >> 1; }
+                            else { r = (r * 21846u + 32768u) >> 16; g = (g * 21846u + 32768u) >> 16; b = (b * 21846u + 32768u) >> 16; }
+                            uint16_t out = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                            dp[x] = (out == 0xF81Fu) ? 0xF81Eu : out;
+                        }
+                    }
+                } else {
+                    const uint8_t *a0 = src_a + static_cast<size_t>(y * 2) * static_cast<size_t>(sw);
+                    const uint8_t *a1 = a0 + sw;
+                    uint8_t *da = dst_a + static_cast<size_t>(y) * static_cast<size_t>(dw);
+                    for (int32_t x = 0; x < dw; x++) {
+                        uint16_t p[4] = { r0[x * 2], r0[x * 2 + 1], r1[x * 2], r1[x * 2 + 1] };
+                        uint8_t av[4] = { a0[x * 2], a0[x * 2 + 1], a1[x * 2], a1[x * 2 + 1] };
+                        uint32_t asum = static_cast<uint32_t>(av[0]) + av[1] + av[2] + av[3];
+                        da[x] = static_cast<uint8_t>((asum + 2u) >> 2);
+                        uint32_t r = 0u, g = 0u, b = 0u, vc = 0u;
+                        for (int j = 0; j < 4; j++) {
+                            if (av[j] > 0u) {
+                                r += (p[j] >> 11) & 0x1Fu;
+                                g += (p[j] >> 5) & 0x3Fu;
+                                b += p[j] & 0x1Fu;
+                                vc++;
+                            }
+                        }
+                        if (vc == 0u) {
+                            dp[x] = 0u;
+                        } else {
+                            if (vc == 4u) { r = (r + 2u) >> 2; g = (g + 2u) >> 2; b = (b + 2u) >> 2; }
+                            else if (vc == 2u) { r = (r + 1u) >> 1; g = (g + 1u) >> 1; b = (b + 1u) >> 1; }
+                            else if (vc == 3u) { r = (r * 21846u + 32768u) >> 16; g = (g * 21846u + 32768u) >> 16; b = (b * 21846u + 32768u) >> 16; }
+                            dp[x] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                        }
+                    }
+                }
+            }
+            m->rgb565[k] = dst_px;
+            m->alpha[k] = dst_a;
+            m->w[k] = dw;
+            m->h[k] = dh;
+            m->max_level = static_cast<uint8_t>(k + 1);
+            src_px = dst_px;
+            src_a = dst_a;
+            sw = dw;
+            sh = dh;
+        }
+    }
+
+    tex->tex_mip = m;
+}
 
 static inline uint16_t swar_modulate_565(uint16_t tc, uint32_t scale5) {
     uint32_t grb = (static_cast<uint32_t>(tc) | (static_cast<uint32_t>(tc) << 16)) & 0x07E0F81Fu;
@@ -419,168 +589,590 @@ static inline void draw_pot_opaque_zrw(
     }
 }
 
-inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
-                              int32_t x_start, int32_t count,
-                              int32_t cur_z, int32_t dz,
-                              int32_t cur_u, int32_t du, int32_t cur_v, int32_t dv,
-                              bool flat_rgb, bool gray_rgb, int32_t cur_r, int32_t dr,
-                              int32_t cur_g, int32_t dg, int32_t cur_b, int32_t db) {
+inline void resolve_mip(
+    const RasterParams &rp,
+    int32_t &u, int32_t &du, int32_t &v, int32_t &dv,
+    const uint16_t *&tex_px, const uint8_t *&tex_alpha,
+    uint32_t &w_mask, uint32_t &h_mask, int32_t &w_shift) {
+    tex_px = rp.tex_px;
+    tex_alpha = rp.tex_alpha;
+    w_mask = rp.w_mask;
+    h_mask = rp.h_mask;
+    w_shift = rp.w_shift;
+    if (rp.mip_max > 0u && rp.mip != nullptr) {
+        int32_t adu = (du >= 0) ? du : -du;
+        int32_t adv = (dv >= 0) ? dv : -dv;
+        uint32_t step_i = static_cast<uint32_t>(adu > adv ? adu : adv) >> 16;
+        int lvl = (step_i >= 6u) ? 3 : ((step_i >= 3u) ? 2 : ((step_i >= 2u) ? 1 : 0));
+        if (lvl > static_cast<int>(rp.mip_max)) lvl = static_cast<int>(rp.mip_max);
+        if (lvl > 0) {
+            const MidpTexMip *m = rp.mip;
+            if (m->rgb565[lvl - 1] != nullptr &&
+                (!tex_alpha || (rp.use_colorkey && !rp.need_rgb) || m->alpha[lvl - 1] != nullptr)) {
+                tex_px = m->rgb565[lvl - 1];
+                tex_alpha = m->alpha[lvl - 1];
+                w_mask = static_cast<uint32_t>(m->w[lvl - 1] - 1);
+                h_mask = static_cast<uint32_t>(m->h[lvl - 1] - 1);
+                w_shift -= lvl;
+                u >>= lvl; du >>= lvl;
+                v >>= lvl; dv >>= lvl;
+            }
+        }
+    }
+}
+
+__attribute__((noinline))
+void chunk_fp1_opaque_zrw(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    if (!zp || st.count <= 0) return;
+    int32_t cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+    draw_pot_opaque_zrw(tex_px, w_mask, v_rshift, h_mask_sh,
+                        fp, zp, st.count, st.z, st.dz, cur_u, du, cur_v, dv);
+}
+
+__attribute__((noinline))
+void chunk_fp3_opaque_noz(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    (void)zp;
+    int32_t count = st.count;
     if (count <= 0) return;
+    int32_t cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
 
-    const uint32_t v_rshift = static_cast<uint32_t>(16 - rp.w_shift);
-    const uint32_t h_mask_sh = rp.h_mask << rp.w_shift;
+    uint16_t *p = fp;
+    if (count > 0 && (reinterpret_cast<uintptr_t>(p) & 2u)) {
+        uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                      (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+        *p++ = tex_px[ti];
+        cur_u += du; cur_v += dv;
+        count--;
+    }
+    uint32_t *p32 = reinterpret_cast<uint32_t *>(p);
+    while (count >= 2) {
+        uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                       (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+        uint32_t u1 = static_cast<uint32_t>(cur_u + du);
+        uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
+        uint32_t c0 = tex_px[ti0];
+        uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+        uint32_t c1 = tex_px[ti1];
+        *p32++ = c0 | (c1 << 16);
+        cur_u = static_cast<int32_t>(u1) + du;
+        cur_v = static_cast<int32_t>(v1) + dv;
+        count -= 2;
+    }
+    if (count > 0) {
+        uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                      (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+        *reinterpret_cast<uint16_t *>(p32) = tex_px[ti];
+    }
+}
 
-    if (rp.fast_path == 3) {
-        /* PoT opaque texture, no Z-test, no Z-write (e.g. skybox): 32-bit write coalescing */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint32_t w_mask = rp.w_mask;
+__attribute__((noinline))
+void chunk_fp2_cutout_zrw(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
 
-        uint16_t *p = fb_row + x_start;
-        if (count > 0 && (reinterpret_cast<uintptr_t>(p) & 2u)) {
+    if (rp.use_colorkey) {
+        if ((reinterpret_cast<uintptr_t>(zp) & 2u) && count > 0) {
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+            if (zval <= *zp) {
+                uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                              (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                uint16_t c = tex_px[ti];
+                if (c != 0xF81Fu) { *fp = c; *zp = zval; }
+            }
+            fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv; count--;
+        }
+        if ((reinterpret_cast<uintptr_t>(zp) & 2u) == 0u) {
+            while (count >= 2) {
+                uint32_t zpair = *reinterpret_cast<const uint32_t *>(zp);
+                int32_t next_z = cur_z + dz;
+                uint16_t z0 = static_cast<uint16_t>(cur_z >> 8);
+                uint16_t z1 = static_cast<uint16_t>(next_z >> 8);
+                uint32_t u1 = static_cast<uint32_t>(cur_u + du);
+                uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
+                if (z0 <= (zpair & 0xFFFFu)) {
+                    uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                   (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint16_t c0 = tex_px[ti0];
+                    if (c0 != 0xF81Fu) { fp[0] = c0; zp[0] = z0; }
+                }
+                if (z1 <= (zpair >> 16)) {
+                    uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+                    uint16_t c1 = tex_px[ti1];
+                    if (c1 != 0xF81Fu) { fp[1] = c1; zp[1] = z1; }
+                }
+                fp += 2; zp += 2;
+                cur_z = next_z + dz; cur_u = static_cast<int32_t>(u1) + du; cur_v = static_cast<int32_t>(v1) + dv;
+                count -= 2;
+            }
+        }
+        while (count--) {
+            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+            if (zval <= *zp) {
+                uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                              (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                uint16_t c = tex_px[ti];
+                if (c != 0xF81Fu) { *fp = c; *zp = zval; }
+            }
+            fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+        }
+        return;
+    }
+    while (count--) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
             uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
                           (static_cast<uint32_t>(cur_u >> 16) & w_mask);
-            *p++ = tex_px[ti];
-            cur_u += du; cur_v += dv;
-            count--;
+            if (tex_alpha[ti] >= 128u) { *fp = tex_px[ti]; *zp = zval; }
         }
-        uint32_t *p32 = reinterpret_cast<uint32_t *>(p);
+        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+    }
+}
+
+__attribute__((noinline))
+void chunk_fp4_opaque_zro(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+
+    if ((reinterpret_cast<uintptr_t>(zp) & 2u) == 0u) {
         while (count >= 2) {
-            uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
-                           (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            uint32_t zpair = *reinterpret_cast<const uint32_t *>(zp);
+            int32_t next_z = cur_z + dz;
+            uint16_t z0 = static_cast<uint16_t>(cur_z >> 8);
+            uint16_t z1 = static_cast<uint16_t>(next_z >> 8);
             uint32_t u1 = static_cast<uint32_t>(cur_u + du);
             uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
-            uint32_t c0 = tex_px[ti0];
-            uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
-            uint32_t c1 = tex_px[ti1];
-            *p32++ = c0 | (c1 << 16);
-            cur_u = static_cast<int32_t>(u1) + du;
-            cur_v = static_cast<int32_t>(v1) + dv;
+            if (z0 <= (zpair & 0xFFFFu)) {
+                uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                               (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                fp[0] = tex_px[ti0];
+            }
+            if (z1 <= (zpair >> 16)) {
+                uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+                fp[1] = tex_px[ti1];
+            }
+            fp += 2; zp += 2;
+            cur_z = next_z + dz; cur_u = static_cast<int32_t>(u1) + du; cur_v = static_cast<int32_t>(v1) + dv;
             count -= 2;
         }
-        if (count > 0) {
+    }
+    while (count--) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
             uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
                           (static_cast<uint32_t>(cur_u >> 16) & w_mask);
-            *reinterpret_cast<uint16_t *>(p32) = tex_px[ti];
+            *fp = tex_px[ti];
         }
+        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+    }
+}
+
+__attribute__((noinline))
+void chunk_fp5_alpha_zro(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+
+    if ((reinterpret_cast<uintptr_t>(zp) & 2u) && count > 0) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            uint8_t a = tex_alpha[ti];
+            if (a >= 252u) *fp = tex_px[ti];
+            else if (a > 0u) *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+        }
+        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv; count--;
+    }
+    if ((reinterpret_cast<uintptr_t>(zp) & 2u) == 0u) {
+        while (count >= 2) {
+            uint32_t zpair = *reinterpret_cast<const uint32_t *>(zp);
+            int32_t next_z = cur_z + dz;
+            uint16_t z0 = static_cast<uint16_t>(cur_z >> 8);
+            uint16_t z1 = static_cast<uint16_t>(next_z >> 8);
+            uint32_t u1 = static_cast<uint32_t>(cur_u + du);
+            uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
+            if (z0 <= (zpair & 0xFFFFu)) {
+                uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                               (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                uint8_t a = tex_alpha[ti0];
+                if (a >= 252u) fp[0] = tex_px[ti0];
+                else if (a > 0u) fp[0] = blend_rgb565_a8(tex_px[ti0], fp[0], a);
+            }
+            if (z1 <= (zpair >> 16)) {
+                uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+                uint8_t a = tex_alpha[ti1];
+                if (a >= 252u) fp[1] = tex_px[ti1];
+                else if (a > 0u) fp[1] = blend_rgb565_a8(tex_px[ti1], fp[1], a);
+            }
+            fp += 2; zp += 2;
+            cur_z = next_z + dz; cur_u = static_cast<int32_t>(u1) + du; cur_v = static_cast<int32_t>(v1) + dv;
+            count -= 2;
+        }
+    }
+    while (count--) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            uint8_t a = tex_alpha[ti];
+            if (a >= 252u) *fp = tex_px[ti];
+            else if (a > 0u) *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+        }
+        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+    }
+}
+
+__attribute__((noinline))
+void chunk_fp6_alpha_zrw(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+
+    if ((reinterpret_cast<uintptr_t>(zp) & 2u) && count > 0) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            uint8_t a = tex_alpha[ti];
+            if (a >= 252u) { *fp = tex_px[ti]; *zp = zval; }
+            else if (a > 0u) { *fp = blend_rgb565_a8(tex_px[ti], *fp, a); if (a >= 128u) *zp = zval; }
+        }
+        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv; count--;
+    }
+    if ((reinterpret_cast<uintptr_t>(zp) & 2u) == 0u) {
+        while (count >= 2) {
+            uint32_t zpair = *reinterpret_cast<const uint32_t *>(zp);
+            int32_t next_z = cur_z + dz;
+            uint16_t z0 = static_cast<uint16_t>(cur_z >> 8);
+            uint16_t z1 = static_cast<uint16_t>(next_z >> 8);
+            uint32_t u1 = static_cast<uint32_t>(cur_u + du);
+            uint32_t v1 = static_cast<uint32_t>(cur_v + dv);
+            if (z0 <= (zpair & 0xFFFFu)) {
+                uint32_t ti0 = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                               (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                uint8_t a = tex_alpha[ti0];
+                if (a >= 252u) { fp[0] = tex_px[ti0]; zp[0] = z0; }
+                else if (a > 0u) { fp[0] = blend_rgb565_a8(tex_px[ti0], fp[0], a); if (a >= 128u) zp[0] = z0; }
+            }
+            if (z1 <= (zpair >> 16)) {
+                uint32_t ti1 = ((v1 >> v_rshift) & h_mask_sh) | ((u1 >> 16) & w_mask);
+                uint8_t a = tex_alpha[ti1];
+                if (a >= 252u) { fp[1] = tex_px[ti1]; zp[1] = z1; }
+                else if (a > 0u) { fp[1] = blend_rgb565_a8(tex_px[ti1], fp[1], a); if (a >= 128u) zp[1] = z1; }
+            }
+            fp += 2; zp += 2;
+            cur_z = next_z + dz; cur_u = static_cast<int32_t>(u1) + du; cur_v = static_cast<int32_t>(v1) + dv;
+            count -= 2;
+        }
+    }
+    while (count--) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
+            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+            uint8_t a = tex_alpha[ti];
+            if (a >= 252u) { *fp = tex_px[ti]; *zp = zval; }
+            else if (a > 0u) { *fp = blend_rgb565_a8(tex_px[ti], *fp, a); if (a >= 128u) *zp = zval; }
+        }
+        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+    }
+}
+
+__attribute__((noinline))
+void chunk_fp8_clamp_opaque(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+
+    int32_t u0 = cur_u >> 16, u1 = (cur_u + du * (count - 1)) >> 16;
+    int32_t v0 = cur_v >> 16, v1 = (cur_v + dv * (count - 1)) >> 16;
+    if (static_cast<uint32_t>(u0) <= w_mask && static_cast<uint32_t>(u1) <= w_mask &&
+        static_cast<uint32_t>(v0) <= h_mask && static_cast<uint32_t>(v1) <= h_mask) {
+        draw_pot_opaque_zrw(tex_px, w_mask, v_rshift, h_mask_sh,
+                            fp, zp, count, cur_z, dz, cur_u, du, cur_v, dv);
         return;
     }
-
-    if (rp.fast_path == 1 && zb_row) {
-        draw_pot_opaque_zrw(rp.tex_px, rp.w_mask, v_rshift, h_mask_sh,
-                            fb_row + x_start, zb_row + x_start, count,
-                            cur_z, dz, cur_u, du, cur_v, dv);
-        return;
+    const bool clamp_s = rp.clamp_s;
+    const bool clamp_t = rp.clamp_t;
+    while (count--) {
+        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+        if (zval <= *zp) {
+            int32_t tx = cur_u >> 16;
+            int32_t ty = cur_v >> 16;
+            if (clamp_s) {
+                if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+            } else {
+                tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+            }
+            if (clamp_t) {
+                if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+            } else {
+                ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+            }
+            *fp = tex_px[(static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx)];
+            *zp = zval;
+        }
+        fp++; zp++;
+        cur_z += dz; cur_u += du; cur_v += dv;
     }
+}
 
-    if (rp.fast_path == 2 && zb_row) {
-        /* PoT alpha-cutout texture (trees/fences/banners), Z-test + Z-write */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint8_t *tex_alpha = rp.tex_alpha;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
-        uint16_t *fp = fb_row + x_start;
-        uint16_t *zp = zb_row + x_start;
+__attribute__((noinline))
+void chunk_fp10_add(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+
+    int32_t u0 = cur_u >> 16, u1 = (cur_u + du * (count - 1)) >> 16;
+    int32_t v0 = cur_v >> 16, v1 = (cur_v + dv * (count - 1)) >> 16;
+    bool need_clamp = (rp.clamp_s || rp.clamp_t) &&
+                      !(static_cast<uint32_t>(u0) <= w_mask && static_cast<uint32_t>(u1) <= w_mask &&
+                        static_cast<uint32_t>(v0) <= h_mask && static_cast<uint32_t>(v1) <= h_mask);
+    const bool zw = rp.z_write;
+    if (!need_clamp) {
+        if (rp.use_colorkey) {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint16_t c = tex_px[ti];
+                    if (c != 0xF81Fu) { *fp = add_sat_565(*fp, c); if (zw) *zp = zval; }
+                }
+                fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+            }
+        } else if (!tex_alpha) {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    *fp = add_sat_565(*fp, tex_px[ti]);
+                    if (zw) *zp = zval;
+                }
+                fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+            }
+        } else {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint8_t a = tex_alpha[ti];
+                    if (a > 0u) {
+                        uint16_t c = tex_px[ti];
+                        if (a < 252u) c = scale_rgb565_a8(c, a);
+                        *fp = add_sat_565(*fp, c);
+                        if (zw) *zp = zval;
+                    }
+                }
+                fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+            }
+        }
+    } else {
+        const bool clamp_s = rp.clamp_s;
+        const bool clamp_t = rp.clamp_t;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
-                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                uint32_t ti = (ty << w_shift) | tx;
-                if (tex_alpha[ti] >= 128u) {
-                    *fp = tex_px[ti];
-                    *zp = zval;
+                int32_t tx = cur_u >> 16;
+                int32_t ty = cur_v >> 16;
+                if (clamp_s) {
+                    if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+                } else {
+                    tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+                }
+                if (clamp_t) {
+                    if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+                } else {
+                    ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+                }
+                uint32_t ti = (static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx);
+                if (rp.use_colorkey) {
+                    uint16_t c = tex_px[ti];
+                    if (c != 0xF81Fu) { *fp = add_sat_565(*fp, c); if (zw) *zp = zval; }
+                } else if (!tex_alpha) {
+                    *fp = add_sat_565(*fp, tex_px[ti]);
+                    if (zw) *zp = zval;
+                } else {
+                    uint8_t a = tex_alpha[ti];
+                    if (a > 0u) {
+                        uint16_t c = tex_px[ti];
+                        if (a < 252u) c = scale_rgb565_a8(c, a);
+                        *fp = add_sat_565(*fp, c);
+                        if (zw) *zp = zval;
+                    }
                 }
             }
-            fp++; zp++;
-            cur_z += dz; cur_u += du; cur_v += dv;
+            fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
         }
-        return;
     }
+}
 
-    if (rp.fast_path == 4 && zb_row) {
-        /* PoT opaque texture, Z-test ON, Z-write OFF (e.g. far skybox) */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
-        uint16_t *fp = fb_row + x_start;
-        uint16_t *zp = zb_row + x_start;
-        while (count--) {
-            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
-            if (zval <= *zp) {
-                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                *fp = tex_px[(ty << w_shift) | tx];
+__attribute__((noinline))
+void chunk_fp11_clamp_alpha_zro(const RasterParams &rp, uint16_t *fp, uint16_t *zp, const ChunkUVZ &st) {
+    int32_t count = st.count;
+    if (!zp || count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz, cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    if (cur_z < 0) cur_z = 0;
+    const uint16_t *tex_px;
+    const uint8_t *tex_alpha;
+    uint32_t w_mask, h_mask;
+    int32_t w_shift;
+    resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
+
+    int32_t u0 = cur_u >> 16, u1 = (cur_u + du * (count - 1)) >> 16;
+    int32_t v0 = cur_v >> 16, v1 = (cur_v + dv * (count - 1)) >> 16;
+    bool in_bounds = (static_cast<uint32_t>(u0) <= w_mask && static_cast<uint32_t>(u1) <= w_mask &&
+                      static_cast<uint32_t>(v0) <= h_mask && static_cast<uint32_t>(v1) <= h_mask);
+    if (in_bounds) {
+        if (rp.use_colorkey) {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint16_t c = tex_px[ti];
+                    if (c != 0xF81Fu) *fp = c;
+                }
+                fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
             }
-            fp++; zp++;
-            cur_z += dz; cur_u += du; cur_v += dv;
+        } else {
+            while (count--) {
+                uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                if (zval <= *zp) {
+                    uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                  (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                    uint8_t a = tex_alpha[ti];
+                    if (a >= 252u) *fp = tex_px[ti];
+                    else if (a > 0u) *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+                }
+                fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+            }
         }
-        return;
-    }
-
-    if (rp.fast_path == 5 && zb_row) {
-        /* PoT 8-bit alpha-blended texture, Z-test ON, Z-write OFF (skyboxes, glows, glass) */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint8_t *tex_alpha = rp.tex_alpha;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
-        uint16_t *fp = fb_row + x_start;
-        uint16_t *zp = zb_row + x_start;
+    } else {
+        const bool clamp_s = rp.clamp_s;
+        const bool clamp_t = rp.clamp_t;
         while (count--) {
             uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
             if (zval <= *zp) {
-                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                uint32_t ti = (ty << w_shift) | tx;
-                uint8_t a = tex_alpha[ti];
-                if (a >= 252u) {
-                    *fp = tex_px[ti];
-                } else if (a > 0u) {
-                    *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+                int32_t tx = cur_u >> 16;
+                int32_t ty = cur_v >> 16;
+                if (clamp_s) {
+                    if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
+                } else {
+                    tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
+                }
+                if (clamp_t) {
+                    if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
+                } else {
+                    ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
+                }
+                uint32_t ti = (static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx);
+                if (rp.use_colorkey) {
+                    uint16_t c = tex_px[ti];
+                    if (c != 0xF81Fu) *fp = c;
+                } else {
+                    uint8_t a = tex_alpha[ti];
+                    if (a >= 252u) *fp = tex_px[ti];
+                    else if (a > 0u) *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
                 }
             }
-            fp++; zp++;
-            cur_z += dz; cur_u += du; cur_v += dv;
+            fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
         }
-        return;
     }
+}
 
-    if (rp.fast_path == 6 && zb_row) {
-        /* PoT 8-bit alpha-blended texture, Z-test ON, Z-write ON (trees, foliage, RGBA atlases) */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint8_t *tex_alpha = rp.tex_alpha;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
-        uint16_t *fp = fb_row + x_start;
-        uint16_t *zp = zb_row + x_start;
-        while (count--) {
-            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
-            if (zval <= *zp) {
-                uint32_t tx = static_cast<uint32_t>(cur_u >> 16) & w_mask;
-                uint32_t ty = static_cast<uint32_t>(cur_v >> 16) & h_mask;
-                uint32_t ti = (ty << w_shift) | tx;
-                uint8_t a = tex_alpha[ti];
-                if (a >= 252u) {
-                    *fp = tex_px[ti];
-                    *zp = zval;
-                } else if (a > 0u) {
-                    *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
-                    if (a >= 128u) *zp = zval;
-                }
-            }
-            fp++; zp++;
-            cur_z += dz; cur_u += du; cur_v += dv;
-        }
-        return;
+__attribute__((noinline))
+void draw_affine_chunk_rgb(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
+                           int32_t x_start, const ChunkUVZ &st, const ChunkRGB &rgb) {
+    int32_t count = st.count;
+    if (count <= 0) return;
+    int32_t cur_z = st.z, dz = st.dz;
+    int32_t cur_u = st.u, du = st.du, cur_v = st.v, dv = st.dv;
+    int32_t cur_r = rgb.r, dr = rgb.dr, cur_g = rgb.g, dg = rgb.dg, cur_b = rgb.b, db = rgb.db;
+    const bool flat_rgb = rgb.flat_rgb;
+    const bool gray_rgb = rgb.gray_rgb;
+
+    const uint16_t *tex_px = rp.tex_px;
+    const uint8_t *tex_alpha = rp.tex_alpha;
+    uint32_t w_mask = rp.w_mask;
+    uint32_t h_mask = rp.h_mask;
+    int32_t w_shift = rp.w_shift;
+    if (rp.fast_path != 0) {
+        resolve_mip(rp, cur_u, du, cur_v, dv, tex_px, tex_alpha, w_mask, h_mask, w_shift);
     }
+    const uint32_t v_rshift = static_cast<uint32_t>(16 - w_shift);
+    const uint32_t h_mask_sh = h_mask << w_shift;
 
     if (rp.fast_path == 7 && zb_row) {
         /* PoT opaque texture + MODULATE (Gouraud or flat), Z-test ON, Z-write ON */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint32_t w_mask = rp.w_mask;
         uint16_t *fp = fb_row + x_start;
         uint16_t *zp = zb_row + x_start;
         if (flat_rgb) {
@@ -692,48 +1284,8 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
         return;
     }
 
-    if (rp.fast_path == 8 && zb_row) {
-        /* PoT opaque texture with WRAP_CLAMP, Z-test + Z-write (e.g. MenuPanorama skybox) */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
-        const bool clamp_s = rp.clamp_s;
-        const bool clamp_t = rp.clamp_t;
-        uint16_t *fp = fb_row + x_start;
-        uint16_t *zp = zb_row + x_start;
-        if (cur_z < 0) cur_z = 0;
-        while (count--) {
-            uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
-            if (zval <= *zp) {
-                int32_t tx = cur_u >> 16;
-                int32_t ty = cur_v >> 16;
-                if (clamp_s) {
-                    if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
-                } else {
-                    tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
-                }
-                if (clamp_t) {
-                    if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
-                } else {
-                    ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
-                }
-                *fp = tex_px[(static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx)];
-                *zp = zval;
-            }
-            fp++; zp++;
-            cur_z += dz; cur_u += du; cur_v += dv;
-        }
-        return;
-    }
-
     if (rp.fast_path == 9 && zb_row) {
         /* PoT clamped/mixed alpha texture (cutout + soft alpha), Z-test + Z-write, optional MODULATE/VColor */
-        const uint16_t *tex_px = rp.tex_px;
-        const uint8_t *tex_alpha = rp.tex_alpha;
-        const uint32_t w_mask = rp.w_mask;
-        const uint32_t h_mask = rp.h_mask;
-        const int32_t w_shift = rp.w_shift;
         const bool clamp_s = rp.clamp_s;
         const bool clamp_t = rp.clamp_t;
         uint16_t *fp = fb_row + x_start;
@@ -743,6 +1295,24 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
             uint32_t cg = static_cast<uint32_t>(cur_g < 0 ? 0 : (cur_g > 65280 ? 255 : (cur_g >> 8)));
             uint32_t cb = static_cast<uint32_t>(cur_b < 0 ? 0 : (cur_b > 65280 ? 255 : (cur_b >> 8)));
             if ((cr & cg & cb) >= 255u) {
+                int32_t u0 = cur_u >> 16, u1 = (cur_u + du * (count - 1)) >> 16;
+                int32_t v0 = cur_v >> 16, v1 = (cur_v + dv * (count - 1)) >> 16;
+                bool in_bounds = (static_cast<uint32_t>(u0) <= w_mask && static_cast<uint32_t>(u1) <= w_mask &&
+                                  static_cast<uint32_t>(v0) <= h_mask && static_cast<uint32_t>(v1) <= h_mask);
+                if (in_bounds && rp.use_colorkey) {
+                    if (cur_z < 0) cur_z = 0;
+                    while (count--) {
+                        uint16_t zval = static_cast<uint16_t>(cur_z >> 8);
+                        if (zval <= *zp) {
+                            uint32_t ti = ((static_cast<uint32_t>(cur_v) >> v_rshift) & h_mask_sh) |
+                                          (static_cast<uint32_t>(cur_u >> 16) & w_mask);
+                            uint16_t c = tex_px[ti];
+                            if (c != 0xF81Fu) { *fp = c; *zp = zval; }
+                        }
+                        fp++; zp++; cur_z += dz; cur_u += du; cur_v += dv;
+                    }
+                    return;
+                }
                 while (count--) {
                     int32_t zi = cur_z >> 8;
                     if (zi < 0) zi = 0;
@@ -761,13 +1331,18 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                             ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
                         }
                         uint32_t ti = (static_cast<uint32_t>(ty) << w_shift) | static_cast<uint32_t>(tx);
-                        uint8_t a = tex_alpha[ti];
-                        if (a >= 252u) {
-                            *fp = tex_px[ti];
-                            *zp = zval;
-                        } else if (a > 0u) {
-                            *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
-                            if (a >= 128u) *zp = zval;
+                        if (rp.use_colorkey) {
+                            uint16_t c = tex_px[ti];
+                            if (c != 0xF81Fu) { *fp = c; *zp = zval; }
+                        } else {
+                            uint8_t a = tex_alpha[ti];
+                            if (a >= 252u) {
+                                *fp = tex_px[ti];
+                                *zp = zval;
+                            } else if (a > 0u) {
+                                *fp = blend_rgb565_a8(tex_px[ti], *fp, a);
+                                if (a >= 128u) *zp = zval;
+                            }
                         }
                     }
                     fp++; zp++;
@@ -874,16 +1449,16 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                     int32_t tx = cur_u >> 16;
                     int32_t ty = cur_v >> 16;
                     if (rp.clamp_s) {
-                        if (static_cast<uint32_t>(tx) > rp.w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(rp.w_mask);
+                        if (static_cast<uint32_t>(tx) > w_mask) tx = (tx < 0) ? 0 : static_cast<int32_t>(w_mask);
                     } else {
-                        tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & rp.w_mask);
+                        tx = static_cast<int32_t>(static_cast<uint32_t>(tx) & w_mask);
                     }
                     if (rp.clamp_t) {
-                        if (static_cast<uint32_t>(ty) > rp.h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(rp.h_mask);
+                        if (static_cast<uint32_t>(ty) > h_mask) ty = (ty < 0) ? 0 : static_cast<int32_t>(h_mask);
                     } else {
-                        ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & rp.h_mask);
+                        ty = static_cast<int32_t>(static_cast<uint32_t>(ty) & h_mask);
                     }
-                    ti = (static_cast<size_t>(ty) << rp.w_shift) | static_cast<size_t>(tx);
+                    ti = (static_cast<size_t>(ty) << w_shift) | static_cast<size_t>(tx);
                 } else {
                     int32_t tx = cur_u >> 16;
                     int32_t ty = cur_v >> 16;
@@ -903,8 +1478,8 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                     }
                     ti = static_cast<size_t>(ty) * static_cast<size_t>(rp.tex_w) + static_cast<size_t>(tx);
                 }
-                if (rp.tex_alpha) {
-                    tex_a = rp.tex_alpha[ti];
+                if (tex_alpha) {
+                    tex_a = tex_alpha[ti];
                     if (rp.blend_mode == MIDP_3D_BLEND_ALPHA || rp.blend_mode == MIDP_3D_BLEND_ADD) {
                         if (tex_a == 0u) {
                             cur_z += dz; cur_u += du; cur_v += dv;
@@ -917,7 +1492,7 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                         continue;
                     }
                 }
-                uint16_t tc = rp.tex_px[ti];
+                uint16_t tc = tex_px[ti];
                 if (rp.need_rgb) {
                     uint32_t cr = static_cast<uint32_t>(cur_r < 0 ? 0 : (cur_r > 65280 ? 255 : (cur_r >> 8)));
                     uint32_t cg = static_cast<uint32_t>(cur_g < 0 ? 0 : (cur_g > 65280 ? 255 : (cur_g >> 8)));
@@ -946,14 +1521,7 @@ inline void draw_affine_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t
                 if (tex_a < 252u) {
                     color = scale_rgb565_a8(color, tex_a);
                 }
-                uint16_t bg = fb_row[x];
-                uint32_t r = ((bg >> 11) & 0x1Fu) + ((color >> 11) & 0x1Fu);
-                uint32_t g = ((bg >> 5) & 0x3Fu) + ((color >> 5) & 0x3Fu);
-                uint32_t b = (bg & 0x1Fu) + (color & 0x1Fu);
-                if (r > 31u) r = 31u;
-                if (g > 63u) g = 63u;
-                if (b > 31u) b = 31u;
-                fb_row[x] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                fb_row[x] = add_sat_565(fb_row[x], color);
             } else if (rp.blend_mode == MIDP_3D_BLEND_HALF) {
                 uint16_t bg = fb_row[x];
                 fb_row[x] = static_cast<uint16_t>(((color & 0xF7DEu) >> 1) + ((bg & 0xF7DEu) >> 1));
@@ -991,8 +1559,18 @@ struct TriGrads {
     bool valid;
 };
 
-inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
-                        const TriGrads &tg, const EdgeDDA &ea, const EdgeDDA &eb) {
+static inline void emit_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
+                              int32_t x, const ChunkUVZ &st, const ChunkRGB &rgb) {
+    if (rp.chunk_fn != nullptr) {
+        rp.chunk_fn(rp, fb_row + x, zb_row ? (zb_row + x) : nullptr, st);
+    } else {
+        draw_affine_chunk_rgb(rp, fb_row, zb_row, x, st, rgb);
+    }
+}
+
+__attribute__((noinline))
+void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
+                 const TriGrads &tg, const EdgeDDA &ea, const EdgeDDA &eb) {
     const EdgeDDA *L = &ea;
     const EdgeDDA *R = &eb;
     if (L->x > R->x) {
@@ -1010,22 +1588,19 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
     uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
 
     if (rem == 1) {
-        int32_t cur_z = L->z;
-        int32_t cur_r = rp.need_rgb ? (L->r >> 8) : 65280;
-        int32_t cur_g = rp.need_rgb ? (L->g >> 8) : 65280;
-        int32_t cur_b = rp.need_rgb ? (L->b >> 8) : 65280;
-        int32_t cur_u = 0;
-        int32_t cur_v = 0;
+        int32_t cur_u = 0, cur_v = 0;
         if (rp.has_tex) {
-            if (persp_shift != 0) {
-                eval_persp_uv(L->uq, L->vq, L->q24, cur_u, cur_v);
-            } else {
-                cur_u = L->u;
-                cur_v = L->v;
-            }
+            if (persp_shift != 0) eval_persp_uv(L->uq, L->vq, L->q24, cur_u, cur_v);
+            else { cur_u = L->u; cur_v = L->v; }
         }
-        draw_affine_chunk(rp, fb_row, zb_row, x_start, 1, cur_z, 0, cur_u, 0, cur_v, 0,
-                          true, tg.gray_rgb, cur_r, 0, cur_g, 0, cur_b, 0);
+        ChunkUVZ st { 1, L->z, 0, cur_u, 0, cur_v, 0 };
+        if (rp.chunk_fn != nullptr) {
+            rp.chunk_fn(rp, fb_row + x_start, zb_row ? (zb_row + x_start) : nullptr, st);
+        } else {
+            ChunkRGB rgb { rp.need_rgb ? (L->r >> 8) : 65280, 0, rp.need_rgb ? (L->g >> 8) : 65280, 0,
+                           rp.need_rgb ? (L->b >> 8) : 65280, 0, true, tg.gray_rgb };
+            draw_affine_chunk_rgb(rp, fb_row, zb_row, x_start, st, rgb);
+        }
         return;
     }
 
@@ -1047,16 +1622,19 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
         int64_t span_q16 = R->x - L->x;
         int32_t span_q4 = (span_q16 >= 4096LL) ? static_cast<int32_t>((span_q16 + 2048LL) >> 12) : 0;
         if (span_q4 <= 0) {
-            int32_t cur_r = rp.need_rgb ? (L->r >> 8) : 65280;
-            int32_t cur_g = rp.need_rgb ? (L->g >> 8) : 65280;
-            int32_t cur_b = rp.need_rgb ? (L->b >> 8) : 65280;
             int32_t cur_u = 0, cur_v = 0;
             if (rp.has_tex) {
                 if (persp_shift != 0) eval_persp_uv(L->uq, L->vq, L->q24, cur_u, cur_v);
                 else { cur_u = L->u; cur_v = L->v; }
             }
-            draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, L->z, 0, cur_u, 0, cur_v, 0,
-                              true, gray_rgb, cur_r, 0, cur_g, 0, cur_b, 0);
+            ChunkUVZ st { rem, L->z, 0, cur_u, 0, cur_v, 0 };
+            if (rp.chunk_fn != nullptr) {
+                rp.chunk_fn(rp, fb_row + x_start, zb_row ? (zb_row + x_start) : nullptr, st);
+            } else {
+                ChunkRGB rgb { rp.need_rgb ? (L->r >> 8) : 65280, 0, rp.need_rgb ? (L->g >> 8) : 65280, 0,
+                               rp.need_rgb ? (L->b >> 8) : 65280, 0, true, gray_rgb };
+                draw_affine_chunk_rgb(rp, fb_row, zb_row, x_start, st, rgb);
+            }
             return;
         }
         uint32_t inv_s = 0u, inv_q30 = 0u;
@@ -1094,19 +1672,26 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
     }
 
     int32_t cur_z = L->z + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dz) * pre_x_q4) >> 4) : 0);
-    int32_t cur_r = rp.need_rgb ? ((L->r >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dr) * pre_x_q4) >> 4) : 0)) : 65280;
-    int32_t cur_g = rp.need_rgb ? ((L->g >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dg) * pre_x_q4) >> 4) : 0)) : 65280;
-    int32_t cur_b = rp.need_rgb ? ((L->b >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(db) * pre_x_q4) >> 4) : 0)) : 65280;
+    ChunkRGB rgb;
+    if (rp.chunk_fn != nullptr) {
+        rgb = { 65280, 0, 65280, 0, 65280, 0, true, true };
+    } else {
+        rgb.r = rp.need_rgb ? ((L->r >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dr) * pre_x_q4) >> 4) : 0)) : 65280;
+        rgb.g = rp.need_rgb ? ((L->g >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dg) * pre_x_q4) >> 4) : 0)) : 65280;
+        rgb.b = rp.need_rgb ? ((L->b >> 8) + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(db) * pre_x_q4) >> 4) : 0)) : 65280;
+        rgb.dr = dr; rgb.dg = dg; rgb.db = db;
+        rgb.flat_rgb = flat_rgb;
+        rgb.gray_rgb = gray_rgb;
+    }
 
     if (persp_shift == 0) {
-        int32_t cur_u = 0;
-        int32_t cur_v = 0;
+        int32_t cur_u = 0, cur_v = 0;
         if (rp.has_tex) {
             cur_u = L->u + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(du) * pre_x_q4) >> 4) : 0);
             cur_v = L->v + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dv) * pre_x_q4) >> 4) : 0);
         }
-        draw_affine_chunk(rp, fb_row, zb_row, x_start, rem, cur_z, dz, cur_u, du, cur_v, dv,
-                          flat_rgb, gray_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+        ChunkUVZ st { rem, cur_z, dz, cur_u, du, cur_v, dv };
+        emit_chunk(rp, fb_row, zb_row, x_start, st, rgb);
         return;
     }
 
@@ -1133,18 +1718,18 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
         int32_t dv_diff = v1 - v0;
         int32_t du_sub = (du_diff >= 0) ? (du_diff >> persp_shift) : -((-du_diff) >> persp_shift);
         int32_t dv_sub = (dv_diff >= 0) ? (dv_diff >> persp_shift) : -((-dv_diff) >> persp_shift);
-        draw_affine_chunk(rp, fb_row, zb_row, x, step, cur_z, dz, u0, du_sub, v0, dv_sub,
-                          flat_rgb, gray_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+        ChunkUVZ st { step, cur_z, dz, u0, du_sub, v0, dv_sub };
+        emit_chunk(rp, fb_row, zb_row, x, st, rgb);
         u0 = u1;
         v0 = v1;
         x += step;
         rem -= step;
         cur_z += dz << persp_shift;
-        if (!flat_rgb) {
-            cur_r += dr << persp_shift;
-            if (!gray_rgb) {
-                cur_g += dg << persp_shift;
-                cur_b += db << persp_shift;
+        if (!rgb.flat_rgb) {
+            rgb.r += dr << persp_shift;
+            if (!rgb.gray_rgb) {
+                rgb.g += dg << persp_shift;
+                rgb.b += db << persp_shift;
             }
         }
     }
@@ -1157,8 +1742,8 @@ inline void raster_span(const RasterParams &rp, int32_t y, int32_t persp_shift,
         uint32_t inv_rem = g_rcp_q20[rem];
         int32_t du_sub = mul_rcp20(static_cast<int64_t>(u1) - static_cast<int64_t>(u0), inv_rem);
         int32_t dv_sub = mul_rcp20(static_cast<int64_t>(v1) - static_cast<int64_t>(v0), inv_rem);
-        draw_affine_chunk(rp, fb_row, zb_row, x, rem, cur_z, dz, u0, du_sub, v0, dv_sub,
-                          flat_rgb, gray_rgb, cur_r, dr, cur_g, dg, cur_b, db);
+        ChunkUVZ st { rem, cur_z, dz, u0, du_sub, v0, dv_sub };
+        emit_chunk(rp, fb_row, zb_row, x, st, rgb);
     }
 }
 
@@ -1203,8 +1788,15 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
     if (v1.w > w_max) w_max = v1.w;
     if (v2.w > w_max) w_max = v2.w;
 
+    int32_t sx_min = v0.sx_q4, sx_max = v0.sx_q4;
+    if (v1.sx_q4 < sx_min) sx_min = v1.sx_q4; else if (v1.sx_q4 > sx_max) sx_max = v1.sx_q4;
+    if (v2.sx_q4 < sx_min) sx_min = v2.sx_q4; else if (v2.sx_q4 > sx_max) sx_max = v2.sx_q4;
+    int32_t tri_w_q4 = sx_max - sx_min;
+
     int32_t persp_shift = 0;
-    if (rp.has_tex && (w_min > 0) && ((w_max - w_min) > (w_min >> 3))) {
+    if (rp.has_tex && (w_min > 0) &&
+        (total_h_q4 > (12 << 4) || tri_w_q4 > (12 << 4)) &&
+        ((w_max - w_min) > (w_min >> 3))) {
         /* Steep depth gradients (>= 2x) use 16px subspans; moderate slopes use 32px subspans */
         persp_shift = (w_max >= (w_min << 1)) ? 4 : 5;
     }
@@ -1792,10 +2384,11 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
 
     uint16_t bg_c565 = midp_argb_to_565(bg_argb);
     const MidpImage *src = (img_handle > 0) ? midp_image_get(img_handle) : nullptr;
+    int32_t span = vx1 - vx0;
     if (!src || !src->rgb565 || src->width <= 0 || src->height <= 0 || crop_w <= 0 || crop_h <= 0) {
         for (int32_t dy = vy0; dy < vy1; dy++) {
-            uint16_t *row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width);
-            for (int32_t dx = vx0; dx < vx1; dx++) row[dx] = bg_c565;
+            uint16_t *row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width) + vx0;
+            fill_span_565(row, span, bg_c565);
         }
         if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
         return;
@@ -1803,52 +2396,114 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
 
     int32_t vp_w = g_ctx.vp_w > 0 ? g_ctx.vp_w : 1;
     int32_t vp_h = g_ctx.vp_h > 0 ? g_ctx.vp_h : 1;
+    const int32_t REPEAT_MODE = 33;
 
-    /* Fast path: 1:1 unclipped opaque background copy (e.g. MeCraft sky gradient) */
-    if (!src->alpha && crop_x == 0 && crop_y == 0 &&
-        crop_w == vp_w && crop_h == vp_h &&
-        vx0 >= g_ctx.vp_x && vy0 >= g_ctx.vp_y &&
-        (vx1 - g_ctx.vp_x) <= src->width && (vy1 - g_ctx.vp_y) <= src->height) {
-        int32_t span = vx1 - vx0;
-        int32_t sx0 = vx0 - g_ctx.vp_x;
+    /* Fast path: 1:1 unscaled opaque background copy (scrolling/repeating or border-filled via memcpy) */
+    if (!src->alpha && crop_w == vp_w && crop_h == vp_h) {
+        int32_t sx_base = crop_x + (vx0 - g_ctx.vp_x);
+        if (mode_x == REPEAT_MODE) {
+            sx_base %= src->width;
+            if (sx_base < 0) sx_base += src->width;
+        }
         for (int32_t dy = vy0; dy < vy1; dy++) {
-            int32_t sy = dy - g_ctx.vp_y;
+            int32_t sy = crop_y + (dy - g_ctx.vp_y);
+            if (mode_y == REPEAT_MODE) {
+                sy %= src->height;
+                if (sy < 0) sy += src->height;
+            }
             uint16_t *dst_row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width) + vx0;
-            const uint16_t *src_row = src->rgb565 + static_cast<size_t>(sy) * static_cast<size_t>(src->width) + sx0;
-            memcpy(dst_row, src_row, static_cast<size_t>(span) * sizeof(uint16_t));
+            if (sy < 0 || sy >= src->height) {
+                fill_span_565(dst_row, span, bg_c565);
+                continue;
+            }
+            const uint16_t *src_row = src->rgb565 + static_cast<size_t>(sy) * static_cast<size_t>(src->width);
+            if (mode_x == REPEAT_MODE) {
+                int32_t rem = span;
+                int32_t sx = sx_base;
+                uint16_t *dp = dst_row;
+                while (rem > 0) {
+                    int32_t chunk = src->width - sx;
+                    if (chunk > rem) chunk = rem;
+                    memcpy(dp, src_row + sx, static_cast<size_t>(chunk) * sizeof(uint16_t));
+                    dp += chunk;
+                    rem -= chunk;
+                    sx = 0;
+                }
+            } else {
+                int32_t sx0 = sx_base;
+                int32_t sx1 = sx0 + span;
+                int32_t cl0 = (sx0 < 0) ? 0 : sx0;
+                int32_t cl1 = (sx1 > src->width) ? src->width : sx1;
+                if (cl0 >= cl1) {
+                    fill_span_565(dst_row, span, bg_c565);
+                } else {
+                    int32_t pre = cl0 - sx0;
+                    int32_t mid = cl1 - cl0;
+                    int32_t post = sx1 - cl1;
+                    if (pre > 0) fill_span_565(dst_row, pre, bg_c565);
+                    memcpy(dst_row + pre, src_row + cl0, static_cast<size_t>(mid) * sizeof(uint16_t));
+                    if (post > 0) fill_span_565(dst_row + pre + mid, post, bg_c565);
+                }
+            }
         }
         if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
         return;
     }
 
-    const int32_t REPEAT_MODE = 33;
+    int32_t sx_lut[512];
+    bool use_lut = (span <= 512);
+    if (use_lut) {
+        for (int32_t i = 0; i < span; i++) {
+            int32_t dx = vx0 + i;
+            int32_t sx = crop_x + static_cast<int32_t>((static_cast<int64_t>(dx - g_ctx.vp_x) * crop_w) / vp_w);
+            if (mode_x == REPEAT_MODE) {
+                sx %= src->width;
+                if (sx < 0) sx += src->width;
+            }
+            sx_lut[i] = sx;
+        }
+    }
+
     for (int32_t dy = vy0; dy < vy1; dy++) {
         int32_t sy = crop_y + static_cast<int32_t>((static_cast<int64_t>(dy - g_ctx.vp_y) * crop_h) / vp_h);
         if (mode_y == REPEAT_MODE) {
             sy %= src->height;
             if (sy < 0) sy += src->height;
         }
-        uint16_t *dst_row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width);
+        uint16_t *dst_row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width) + vx0;
         if (sy < 0 || sy >= src->height) {
-            for (int32_t dx = vx0; dx < vx1; dx++) dst_row[dx] = bg_c565;
+            fill_span_565(dst_row, span, bg_c565);
             continue;
         }
         const uint16_t *src_row = src->rgb565 + static_cast<size_t>(sy) * static_cast<size_t>(src->width);
         const uint8_t *src_a = src->alpha ? (src->alpha + static_cast<size_t>(sy) * static_cast<size_t>(src->width)) : nullptr;
-        for (int32_t dx = vx0; dx < vx1; dx++) {
-            int32_t sx = crop_x + static_cast<int32_t>((static_cast<int64_t>(dx - g_ctx.vp_x) * crop_w) / vp_w);
-            if (mode_x == REPEAT_MODE) {
-                sx %= src->width;
-                if (sx < 0) sx += src->width;
+        if (use_lut && !src_a) {
+            for (int32_t i = 0; i < span; i++) {
+                int32_t sx = sx_lut[i];
+                dst_row[i] = (static_cast<uint32_t>(sx) >= static_cast<uint32_t>(src->width)) ? bg_c565 : src_row[sx];
             }
-            if (sx < 0 || sx >= src->width) {
-                dst_row[dx] = bg_c565;
-            } else if (!src_a || src_a[sx] >= 252u) {
-                dst_row[dx] = src_row[sx];
-            } else if (src_a[sx] == 0u) {
-                dst_row[dx] = bg_c565;
-            } else {
-                dst_row[dx] = blend_rgb565_a8(src_row[sx], bg_c565, src_a[sx]);
+        } else {
+            for (int32_t i = 0; i < span; i++) {
+                int32_t sx;
+                if (use_lut) {
+                    sx = sx_lut[i];
+                } else {
+                    int32_t dx = vx0 + i;
+                    sx = crop_x + static_cast<int32_t>((static_cast<int64_t>(dx - g_ctx.vp_x) * crop_w) / vp_w);
+                    if (mode_x == REPEAT_MODE) {
+                        sx %= src->width;
+                        if (sx < 0) sx += src->width;
+                    }
+                }
+                if (sx < 0 || sx >= src->width) {
+                    dst_row[i] = bg_c565;
+                } else if (!src_a || src_a[sx] >= 252u) {
+                    dst_row[i] = src_row[sx];
+                } else if (src_a[sx] == 0u) {
+                    dst_row[i] = bg_c565;
+                } else {
+                    dst_row[i] = blend_rgb565_a8(src_row[sx], bg_c565, src_a[sx]);
+                }
             }
         }
     }
@@ -1877,6 +2532,44 @@ void midp_3d_set_light(uint32_t ambient_rgb, uint32_t dir_rgb,
     g_ctx.lighting_enabled = (enable_lighting != 0);
 }
 
+int32_t midp_3d_aabb_visible(const void *model_q16, const void *bounds_q16) {
+    if (!bounds_q16) return 1;
+    const int32_t *b = static_cast<const int32_t *>(bounds_q16);
+    int32_t mv[16];
+    int32_t mvp[16];
+    if (model_q16) {
+        mat4_mul(g_ctx.view, static_cast<const int32_t *>(model_q16), mv);
+    } else {
+        memcpy(mv, g_ctx.view, sizeof(mv));
+    }
+    mat4_mul(g_ctx.proj, mv, mvp);
+
+    int64_t w_near = 256;
+    if (g_ctx.proj[11] < -32768 && g_ctx.proj[14] < 0) {
+        int64_t cam_near = (-static_cast<int64_t>(g_ctx.proj[14])) >> 1;
+        w_near = cam_near >> 1;
+        if (w_near < 1024) w_near = 1024;
+        if (w_near > 16384) w_near = 16384;
+    }
+
+    uint8_t all_out = 0x1Fu;
+    for (int i = 0; i < 8; i++) {
+        int32_t x = (i & 1) ? b[3] : b[0];
+        int32_t y = (i & 2) ? b[4] : b[1];
+        int32_t z = (i & 4) ? b[5] : b[2];
+        Vec4 c = mat4_xform(mvp, x, y, z);
+        uint8_t out = 0u;
+        if (c.x < -c.w) out |= 1u;
+        if (c.x >  c.w) out |= 2u;
+        if (c.y < -c.w) out |= 4u;
+        if (c.y >  c.w) out |= 8u;
+        if (c.w < w_near) out |= 16u;
+        all_out &= out;
+        if (all_out == 0u) return 1;
+    }
+    return 0;
+}
+
 void midp_3d_draw_triangles(
     void *model_q16,
     void *pos_xyz_q16, int32_t vertex_count,
@@ -1895,7 +2588,7 @@ void midp_3d_draw_triangles(
     if (!dst || !dst->is_mutable || !pos_xyz_q16 || !indices_u16 || vertex_count <= 0 || index_count < 3)
         return;
 
-    const MidpImage *tex = (tex_img_handle > 0) ? midp_image_get(tex_img_handle) : nullptr;
+    MidpImage *tex = (tex_img_handle > 0) ? midp_image_slot_mut(tex_img_handle) : nullptr;
     const uint16_t *idx = static_cast<const uint16_t *>(indices_u16);
 
     int32_t mv[16];
@@ -1925,8 +2618,6 @@ void midp_3d_draw_triangles(
     rp.cx0 = cx0;
     rp.cx1 = cx1;
     rp.has_tex = (tex && tex->rgb565 && tex->width > 0 && tex->height > 0);
-    rp.tex_px = rp.has_tex ? tex->rgb565 : nullptr;
-    rp.tex_alpha = rp.has_tex ? tex->alpha : nullptr;
     rp.tex_w = rp.has_tex ? tex->width : 0;
     rp.tex_h = rp.has_tex ? tex->height : 0;
     rp.tex_pot = rp.has_tex && ((rp.tex_w & (rp.tex_w - 1)) == 0) && ((rp.tex_h & (rp.tex_h - 1)) == 0);
@@ -1936,6 +2627,14 @@ void midp_3d_draw_triangles(
     if (rp.tex_pot) {
         while ((1 << rp.w_shift) < rp.tex_w) rp.w_shift++;
     }
+    if (rp.has_tex && rp.tex_pot && !tex->is_mutable && tex->tex_mip == nullptr) {
+        ensure_tex_mip(tex);
+    }
+    rp.mip = (rp.has_tex && rp.tex_pot) ? tex->tex_mip : nullptr;
+    rp.mip_max = rp.mip ? rp.mip->max_level : 0u;
+    rp.use_colorkey = (rp.mip != nullptr && rp.mip->has_colorkey != 0u);
+    rp.tex_px = rp.has_tex ? tex->rgb565 : nullptr;
+    rp.tex_alpha = rp.has_tex ? tex->alpha : nullptr;
     rp.clamp_s = (blend_mode & 0x100) != 0;
     rp.clamp_t = (blend_mode & 0x200) != 0;
     blend_mode &= 0xFF;
@@ -1955,33 +2654,49 @@ void midp_3d_draw_triangles(
     rp.z_write = (z_write != 0);
     const bool has_soft_alpha = rp.has_tex && rp.tex_alpha && (tex->alpha_mode == MIDP_ALPHA_8BIT);
     rp.fast_path = 0;
-    if (rp.tex_pot && rp.w_shift <= 16 &&
-        blend_mode != MIDP_3D_BLEND_ADD &&
-        blend_mode != MIDP_3D_BLEND_HALF &&
-        blend_mode != MIDP_3D_BLEND_SUB) {
-        if (!rp.clamp_s && !rp.clamp_t) {
-            if (!rp.need_rgb) {
-                if (!rp.tex_alpha) {
-                    if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
-                    else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
-                    else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
-                } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
-                    if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
-                    else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 6;
-                } else if (rp.z_test && rp.z_write && rp.zbuf) {
-                    rp.fast_path = 2;
-                }
-            } else if (blend_mode == MIDP_3D_BLEND_MODULATE && !rp.tex_alpha &&
-                       rp.z_test && rp.z_write && rp.zbuf) {
-                rp.fast_path = 7;
+    if (rp.tex_pot && rp.w_shift <= 16) {
+        if (blend_mode == MIDP_3D_BLEND_ADD) {
+            if (!rp.need_rgb && rp.z_test && rp.zbuf) {
+                rp.fast_path = 10;
             }
-        } else if (rp.z_test && rp.z_write && rp.zbuf) {
-            if (!rp.need_rgb && !rp.tex_alpha) {
-                rp.fast_path = 8;
-            } else if (rp.tex_alpha && blend_mode == MIDP_3D_BLEND_ALPHA) {
-                rp.fast_path = 9;
+        } else if (blend_mode != MIDP_3D_BLEND_HALF && blend_mode != MIDP_3D_BLEND_SUB) {
+            if (!rp.clamp_s && !rp.clamp_t) {
+                if (!rp.need_rgb) {
+                    if (!rp.tex_alpha) {
+                        if (!rp.z_test && !rp.z_write) rp.fast_path = 3;
+                        else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 1;
+                        else if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 4;
+                    } else if (blend_mode == MIDP_3D_BLEND_ALPHA && has_soft_alpha) {
+                        if (rp.z_test && !rp.z_write && rp.zbuf) rp.fast_path = 5;
+                        else if (rp.z_test && rp.z_write && rp.zbuf) rp.fast_path = 6;
+                    } else if (rp.z_test && rp.z_write && rp.zbuf) {
+                        rp.fast_path = 2;
+                    }
+                } else if (blend_mode == MIDP_3D_BLEND_MODULATE && !rp.tex_alpha &&
+                           rp.z_test && rp.z_write && rp.zbuf) {
+                    rp.fast_path = 7;
+                }
+            } else if (rp.z_test && rp.zbuf) {
+                if (!rp.need_rgb && !rp.tex_alpha && rp.z_write) {
+                    rp.fast_path = 8;
+                } else if (rp.tex_alpha && blend_mode == MIDP_3D_BLEND_ALPHA) {
+                    if (!rp.z_write && !rp.need_rgb) rp.fast_path = 11;
+                    else if (rp.z_write) rp.fast_path = 9;
+                }
             }
         }
+    }
+    switch (rp.fast_path) {
+        case 1:  rp.chunk_fn = chunk_fp1_opaque_zrw; break;
+        case 2:  rp.chunk_fn = chunk_fp2_cutout_zrw; break;
+        case 3:  rp.chunk_fn = chunk_fp3_opaque_noz; break;
+        case 4:  rp.chunk_fn = chunk_fp4_opaque_zro; break;
+        case 5:  rp.chunk_fn = chunk_fp5_alpha_zro; break;
+        case 6:  rp.chunk_fn = chunk_fp6_alpha_zrw; break;
+        case 8:  rp.chunk_fn = chunk_fp8_clamp_opaque; break;
+        case 10: rp.chunk_fn = chunk_fp10_add; break;
+        case 11: rp.chunk_fn = chunk_fp11_clamp_alpha_zro; break;
+        default: rp.chunk_fn = nullptr; break;
     }
 
     int64_t w_near = 256;

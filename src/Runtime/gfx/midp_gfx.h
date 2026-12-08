@@ -59,12 +59,23 @@ typedef enum MidpFontSize {
     MIDP_FONT_LARGE  = 2  /* 8x16 */
 } MidpFontSize;
 
+/* Lazy texture mipmap & 1-bit colorkey cache attached to immutable PoT textures */
+typedef struct MidpTexMip {
+    uint16_t *rgb565[3]; /* mip levels 1..3 (half, quarter, eighth) */
+    uint8_t *alpha[3];   /* corresponding alpha planes for 8-bit alpha textures */
+    int32_t w[3];
+    int32_t h[3];
+    uint8_t max_level;   /* 0..3 */
+    uint8_t has_colorkey; /* 1 when alpha_mode == BITMASK_1BIT was encoded as 0xF81F */
+} MidpTexMip;
+
 /* Native off-heap image surface (keeps pixel data outside TeaVM GC heap) */
 typedef struct MidpImage {
     int32_t width;
     int32_t height;
     uint16_t *rgb565;
     uint8_t *alpha;
+    MidpTexMip *tex_mip;
     uint8_t alpha_mode; /* MidpAlphaMode */
     uint8_t is_mutable;
     uint8_t in_use;

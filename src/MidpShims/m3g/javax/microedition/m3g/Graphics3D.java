@@ -265,10 +265,18 @@ public final class Graphics3D {
                     if (lightingActive) {
                         normOverride = sm.skinnedNormalsQ14();
                     }
+                } else if (vb != null) {
+                    int[] bnd = vb.getLocalBoundsQ16();
+                    if (bnd != null) {
+                        int[] modelQ16 = (acc != null) ? acc.toQ16() : IDENTITY_Q16;
+                        if (Native3DBridge.aabbVisible(Address.ofData(modelQ16), Address.ofData(bnd)) == 0) {
+                            return;
+                        }
+                    }
                 }
                 int subCount = mesh.getSubmeshCount();
                 for (int i = 0; i < subCount; i++) {
-                    renderMeshSubmesh(vb, posOverride, normOverride, mesh.getIndexBuffer(i), mesh.getAppearance(i), acc, -1);
+                    renderMeshSubmesh(vb, posOverride, normOverride, mesh.getIndexBuffer(i), mesh.getAppearance(i), acc, -1, posOverride == null);
                 }
             } else if (node instanceof Sprite3D) {
                 renderSprite3D((Sprite3D) node, acc);
@@ -302,8 +310,10 @@ public final class Graphics3D {
 
         /* Billboard orientation: take world position from worldXf and camera right/up from viewQ16 transpose */
         int[] wm = worldXf.toQ16();
-        int sx = (int) Math.sqrt((double) wm[0] * wm[0] + (double) wm[1] * wm[1] + (double) wm[2] * wm[2]);
-        int sy = (int) Math.sqrt((double) wm[4] * wm[4] + (double) wm[5] * wm[5] + (double) wm[6] * wm[6]);
+        long sx2 = (long) wm[0] * wm[0] + (long) wm[1] * wm[1] + (long) wm[2] * wm[2];
+        long sy2 = (long) wm[4] * wm[4] + (long) wm[5] * wm[5] + (long) wm[6] * wm[6];
+        int sx = isqrt64(sx2);
+        int sy = isqrt64(sy2);
         if (sx <= 0) sx = 65536;
         if (sy <= 0) sy = 65536;
 
@@ -373,17 +383,26 @@ public final class Graphics3D {
     }
 
     public void render(VertexBuffer vertices, IndexBuffer triangles, Appearance appearance, Transform transform, int scope) {
-        renderMeshSubmesh(vertices, null, null, triangles, appearance, transform, scope);
+        renderMeshSubmesh(vertices, null, null, triangles, appearance, transform, scope, false);
     }
 
     private void renderMeshSubmesh(VertexBuffer vertices, int[] posOverride, short[] normOverride,
-                                   IndexBuffer triangles, Appearance appearance, Transform transform, int scope) {
+                                   IndexBuffer triangles, Appearance appearance, Transform transform, int scope,
+                                   boolean skipAabbTest) {
         if (targetHandle < 0 || vertices == null || triangles == null) return;
 
         int[] posQ16 = (posOverride != null) ? posOverride : vertices.flattenPositionsQ16();
         short[] idxU16 = triangles.internalTrianglesU16();
         int vCount = vertices.getVertexCount();
         if (posQ16 == null || idxU16 == null || vCount <= 0 || idxU16.length < 3) return;
+
+        int[] modelQ16 = (transform != null) ? transform.toQ16() : IDENTITY_Q16;
+        if (!skipAabbTest && posOverride == null) {
+            int[] bnd = vertices.getLocalBoundsQ16();
+            if (bnd != null && Native3DBridge.aabbVisible(Address.ofData(modelQ16), Address.ofData(bnd)) == 0) {
+                return;
+            }
+        }
 
         int texHandle = 0;
         int blendMode = 0; /* REPLACE */
@@ -465,7 +484,6 @@ public final class Graphics3D {
             normsQ14 = null;
         }
 
-        int[] modelQ16 = (transform != null) ? transform.toQ16() : IDENTITY_Q16;
         if (zWrite != 0) depthClean = false;
         Native3DBridge.drawTriangles(
             Address.ofData(modelQ16),
@@ -522,5 +540,22 @@ public final class Graphics3D {
 
     private static int clamp255(int v) {
         return v < 0 ? 0 : (v > 255 ? 255 : v);
+    }
+
+    private static int isqrt64(long v) {
+        if (v <= 0L) return 0;
+        long res = 0L;
+        long bit = 1L << 60;
+        while (bit > v) bit >>= 2;
+        while (bit != 0L) {
+            if (v >= res + bit) {
+                v -= res + bit;
+                res = (res >> 1) + bit;
+            } else {
+                res >>= 1;
+            }
+            bit >>= 2;
+        }
+        return (int) res;
     }
 }

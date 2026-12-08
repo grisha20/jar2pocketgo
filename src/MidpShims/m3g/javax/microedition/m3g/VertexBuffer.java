@@ -15,6 +15,7 @@ public class VertexBuffer extends Object3D {
 
     private int[] cachedPosQ16;
     private float[] cachedBounds;
+    private int[] cachedBoundsQ16;
     private int[][] cachedUvQ16 = new int[4][];
     private int[] cachedColorsArgb;
     private boolean cachedColorsChecked;
@@ -39,6 +40,7 @@ public class VertexBuffer extends Object3D {
         }
         this.cachedPosQ16 = null;
         this.cachedBounds = null;
+        this.cachedBoundsQ16 = null;
     }
 
     public VertexArray getPositions(float[] scaleBias) {
@@ -152,7 +154,26 @@ public class VertexBuffer extends Object3D {
             }
         }
         cachedPosQ16 = out;
+        if (n > 0) {
+            int minX = out[0], minY = out[1], minZ = out[2];
+            int maxX = minX, maxY = minY, maxZ = minZ;
+            for (int i = 3; i + 2 < out.length; i += 3) {
+                int x = out[i], y = out[i + 1], z = out[i + 2];
+                if (x < minX) minX = x; else if (x > maxX) maxX = x;
+                if (y < minY) minY = y; else if (y > maxY) maxY = y;
+                if (z < minZ) minZ = z; else if (z > maxZ) maxZ = z;
+            }
+            cachedBoundsQ16 = new int[] { minX, minY, minZ, maxX, maxY, maxZ };
+        } else {
+            cachedBoundsQ16 = null;
+        }
         return out;
+    }
+
+    public int[] getLocalBoundsQ16() {
+        if (cachedBoundsQ16 != null) return cachedBoundsQ16;
+        flattenPositionsQ16();
+        return cachedBoundsQ16;
     }
 
     public float[] getLocalBounds() {

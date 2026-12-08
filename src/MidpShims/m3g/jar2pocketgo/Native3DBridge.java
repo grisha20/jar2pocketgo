@@ -24,6 +24,9 @@ public final class Native3DBridge {
     public static native void setLight(int ambientRgb, int dirRgb,
                                        int dxQ16, int dyQ16, int dzQ16, int enableLighting);
 
+    @Import(name = "midp_3d_aabb_visible") @Unmanaged
+    public static native int aabbVisible(Address modelQ16, Address boundsQ16);
+
     @Import(name = "midp_3d_draw_triangles") @Unmanaged
     public static native void drawTriangles(
         Address modelQ16,

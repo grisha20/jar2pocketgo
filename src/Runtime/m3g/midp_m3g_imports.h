@@ -32,6 +32,7 @@ void midp_3d_set_viewport(int32_t x, int32_t y, int32_t w, int32_t h);
 void midp_3d_set_camera(void *proj_q16, void *view_q16);
 void midp_3d_set_light(uint32_t ambient_rgb, uint32_t dir_rgb,
                        int32_t dx_q16, int32_t dy_q16, int32_t dz_q16, int32_t enable_lighting);
+int32_t midp_3d_aabb_visible(const void *model_q16, const void *bounds_q16);
 
 void midp_3d_draw_triangles(
     void *model_q16,
