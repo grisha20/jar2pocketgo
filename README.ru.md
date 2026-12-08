@@ -46,9 +46,9 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 МБ RSS, 0 swap |
 | **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 МБ RSS |
 | **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 МГц, Q20 LUT + вершинный кэш |
-| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **20–23 FPS** | 696 МГц; 15–18 лагерь (костёр, 3 NPC), 33–37 земля |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **20–25 FPS** | 696 МГц; 15–19 лагерь (костёр, 3 NPC), 33–37 земля |
 | **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 МБ ELF, [раскладка](examples/mecraft-pocketgo/) |
-| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–21 FPS** | Коридор 16–18, старт 21; нативный C++ скиннинг |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–22 FPS** | Коридор 16–18, старт 21.7; нативный C++ скиннинг |
 | **Racing Time 2** | M3G (порт с LG GD330) | 240×320 | **3.1–10.8 FPS** | 1.16 МБ ELF, плотный трафик/город |
 | **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 МБ RSS, 0 swap |
 | **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Упирается в кап 20 FPS в бою; C++ скиннинг и vcache |
@@ -66,12 +66,12 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
     <td align="center" width="33%">
       <img src="docs/media/stalker_hd.png" width="260" alt="S.T.A.L.K.E.R. Mobile HD" /><br />
       <b>S.T.A.L.K.E.R. Mobile HD</b><br />
-      <sub>M3G (HD-мод) · 20–23 FPS (15–18 лагерь)</sub>
+      <sub>M3G (HD-мод) · 20–25 FPS (15–19 лагерь)</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/media/tomb_raider_underworld.png" width="260" alt="Tomb Raider: Underworld" /><br />
       <b>Tomb Raider: Underworld</b><br />
-      <sub>M3G (SkinnedMesh) · 16–21 FPS</sub>
+      <sub>M3G (SkinnedMesh) · 16–22 FPS</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/media/mecraft.png" width="260" alt="MeCraft 2.2" /><br />

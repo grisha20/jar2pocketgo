@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.2.6 — 2026-12-09
+
+### Native C++ Skeletal Skinning & Division-Free 3D Pipeline
+- Ported M3G `SkinnedMesh` (`midp_3d_m3g_skin`) and Mascot Capsule v3 `.mbac`/`.mtra` action evaluation & skeletal skinning (`midp_3d_mascot_eval_action`, `midp_3d_mascot_skin`) to native ARMv5TE C++ (`-marm`), eliminating per-bone software floats via integer `isqrt64`, register polynomial trig, and vertex deduplication.
+- Removed remaining hot divisions in triangle setup and projection using `CLZ` + Newton-Raphson (`rcp_q30` / `mul_rcp_q30_sh_s64`), added zero-copy `SDL_LockSurface` direct framebuffer presentation (`midp_present.c`), SWAR 5-bit RGB565 alpha blending (`midp_blend_rgb565_a8`), 32-bit aligned `midp_fill_span_565`, and 1:1 `memcpy` scrolling `Background` fast path.
+
+### Per-Mesh AABB Frustum Culling, Mipmaps & ARM9 I-Cache Split
+- Added native 5-plane AABB frustum culling before vertex transform (`midp_3d_aabb_visible`, cached `VertexBuffer.getLocalBoundsQ16()`), lazy PoT mipmaps (`512→256→128→64`) with `0xF81F` 1-bit colorkey sentinel, `fast_path 10/11` (`ALPHA_ADD` and clamped `Sprite3D`), paired 32-bit early-Z checks, and `<=12×12` affine bypass.
+- Split the 11 rasterizer `fast_path` loops out of an inlined `10.9 KB` function into 9 compact `__attribute__((noinline))` 4-register ABI `chunk_fp*` functions (`528–2012 B` each) sized for the ARM926EJ-S `16 KB` L1 I-Cache.
+
+### Codebase Modularization & Deduplication (`<= 799` LOC per Source File)
+- Split monolithic `midp_m3g.cpp` (`3125` LOC) into 6 modules (`midp_m3g_internal.h`, `midp_m3g_context.cpp`, `midp_m3g_chunks.cpp`, `midp_m3g_raster.cpp`, `midp_m3g_pipeline.cpp`, `midp_m3g_skinning.cpp`).
+- Split `midp_gfx.c` into `midp_gfx.c` + `midp_present.c` with shared helpers in `midp_gfx.h`; split `BuildPipeline.cs` into `BuildPipeline.cs`, `TeaVmPostProcessor.cs`, and `TeaVmCodeRewriter.cs` (fixing stale `.o`/`.a` cleanup in `EnsureRuntimeLib`/`Ensure3DLib` and header rebuild tracking); split `JarSanitizer.cs` into `JvmClassReader.cs`, `JarStubSynthesizer.cs`, and `JarSanitizer.cs`; deduplicated `Figure.java`.
+
+### Real PocketGo v1 Verification (`696 MHz`, `MIDP_PROFILE=1`)
+- **S.T.A.L.K.E.R. Mobile HD** (`320×240`): `15.2–15.4 FPS` campfire (`3d=54.5–55.6 ms`, `-36%` draw calls / `-33%` tris), `18.8 FPS` camp turned left, `20.2–20.4 FPS` road, `25.4 FPS` open turn.
+- **Tomb Raider: Underworld** (`360×400`): `21.7 FPS` Level 1 start (`3d=31.8–32.6 ms`), `15.5–17.1 FPS` corridor (`12 calls / 1519 tris`, down from `17 / 1784`).
+- **Devil May Cry 3D** (`240×320`): `18–20 FPS` combat cap with native C++ skinning and vertex deduplication.
+- Updated `README.md` / `README.ru.md` with a symmetric 3×3 screenshot gallery (`docs/media/tomb_raider_underworld.png`); synthetic `test-suite` passes `7/7` on both `--target host` and `--target miyoo`.
+
 ## v0.2.5 — 2026-12-08
 
 ### GC-Coupled Native Image Reclamation & TeaVM `fixHeap` Fix
