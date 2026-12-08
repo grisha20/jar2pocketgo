@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.4 — 2026-12-08
+
+### ARMv5TE Java Shift Semantics Fix
+- Fixed TeaVM C backend shift emission on ARM9/ARMv5TE in `BuildPipeline.cs` (`FixTeaVmJavaShiftSemantics`): raw C `<<`/`>>` shifts with negative or `>= 32` counts saturate to `0` on ARM instead of masking `& 31`/`& 63` per JLS §15.19.
+- Added C11 `_Generic` `TEAVM_SHL`/`TEAVM_SHR` helpers in generated `core.h` and rewrote non-constant/out-of-range shifts in `classes/*.c`, fixing `ArrayIndexOutOfBoundsException` freezes on PocketGo v1 (verified on *Miami Nights 2* `320×240` Nokia E71 `v1.0.8`: `37–47 FPS`, `~8 MB` RSS).
+
 ## v0.2.3 — 2026-12-07
 
 ### Cross-Platform SDK Auto-Setup, One-Click Build & `tkinter` GUI

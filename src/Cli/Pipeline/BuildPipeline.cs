@@ -599,6 +599,7 @@ public static class BuildPipeline
         InstrumentTeaVmGcProfiler(cOutDir);
         FixTeaVmVolatileSpillPtrBug(cOutDir);
         FixTeaVmArm32AlignmentBug(cOutDir);
+        FixTeaVmJavaShiftSemantics(cOutDir);
     }
 
     // TeaVM 0.14.1 C backend 32-bit ARM alignment fix:
@@ -714,6 +715,234 @@ public static class BuildPipeline
                 File.WriteAllText(file, updated);
             }
         }
+    }
+
+    // TeaVM 0.14.1 C backend emits raw C shifts `(lhs << rhs)` and `(lhs >> rhs)`.
+    // On x86_64, CPU shift instructions mask counts by & 31 / & 63, matching JLS §15.19;
+    // on ARMv5TE, shift counts >= 32 or < 0 zero the result instead of wrapping.
+    private static readonly Regex SafeSmallShiftRx = new(@"^INT32_C\((\d+)\)$", RegexOptions.Compiled);
+
+    private static void FixTeaVmJavaShiftSemantics(string cOutDir)
+    {
+        string coreH = Path.Combine(cOutDir, "core.h");
+        if (File.Exists(coreH))
+        {
+            string ctxt = File.ReadAllText(coreH);
+            if (!ctxt.Contains("TEAVM_SHL", StringComparison.Ordinal))
+            {
+                ctxt += """
+
+                    #ifndef TEAVM_SHL
+                    static inline int32_t teavm_shl32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a << (b & 31)); }
+                    static inline uint32_t teavm_ushl32(uint32_t a, int32_t b) { return a << (b & 31); }
+                    static inline int32_t teavm_shr32(int32_t a, int32_t b) { return a >> (b & 31); }
+                    static inline uint32_t teavm_ushr32(uint32_t a, int32_t b) { return a >> (b & 31); }
+                    static inline int64_t teavm_shl64(int64_t a, int32_t b) { return (int64_t)((uint64_t)a << (b & 63)); }
+                    static inline uint64_t teavm_ushl64(uint64_t a, int32_t b) { return a << (b & 63); }
+                    static inline int64_t teavm_shr64(int64_t a, int32_t b) { return a >> (b & 63); }
+                    static inline uint64_t teavm_ushr64(uint64_t a, int32_t b) { return a >> (b & 63); }
+                    #define TEAVM_SHL(a, b) _Generic((a), \
+                        int64_t: teavm_shl64, \
+                        uint64_t: teavm_ushl64, \
+                        uint32_t: teavm_ushl32, \
+                        default: teavm_shl32)((a), (int32_t)(b))
+                    #define TEAVM_SHR(a, b) _Generic((a), \
+                        int64_t: teavm_shr64, \
+                        uint64_t: teavm_ushr64, \
+                        uint32_t: teavm_ushr32, \
+                        default: teavm_shr32)((a), (int32_t)(b))
+                    #endif
+                    """;
+                File.WriteAllText(coreH, ctxt);
+            }
+        }
+
+        string classesDir = Path.Combine(cOutDir, "classes");
+        if (!Directory.Exists(classesDir)) return;
+        foreach (var file in Directory.GetFiles(classesDir, "*.c", SearchOption.AllDirectories))
+        {
+            string txt = File.ReadAllText(file);
+            if (!txt.Contains("<<", StringComparison.Ordinal) && !txt.Contains(">>", StringComparison.Ordinal)) continue;
+            string updated = RewriteJavaShifts(txt);
+            if (!string.Equals(updated, txt, StringComparison.Ordinal))
+            {
+                File.WriteAllText(file, updated);
+            }
+        }
+    }
+
+    private static string RewriteJavaShifts(string code) => RewriteShiftRange(code, 0, code.Length);
+
+    private static string RewriteShiftRange(string src, int start, int end)
+    {
+        if (start >= end) return string.Empty;
+        ReadOnlySpan<char> span = src.AsSpan(start, end - start);
+        if (span.IndexOf("<<") < 0 && span.IndexOf(">>") < 0)
+        {
+            return src.Substring(start, end - start);
+        }
+
+        var sb = new StringBuilder(end - start + 64);
+        int lastCopy = start;
+        for (int i = start; i < end; i++)
+        {
+            char c = src[i];
+            if (TrySkipLiteralOrComment(src, i, end, out int skipEnd))
+            {
+                i = skipEnd - 1;
+                continue;
+            }
+            if (c != '(') continue;
+
+            int closeIdx = FindMatchingParen(src, i, end);
+            if (closeIdx < 0) continue;
+
+            int prev = i - 1;
+            while (prev >= 0 && char.IsWhiteSpace(src[prev])) prev--;
+            bool canWrap = prev < 0 || (!char.IsLetterOrDigit(src[prev]) && src[prev] != '_');
+
+            sb.Append(src, lastCopy, i - lastCopy);
+            if (canWrap && TryInspectShiftGroup(src, i + 1, closeIdx, out int opIdx, out string op))
+            {
+                string lhsRaw = src.Substring(i + 1, opIdx - (i + 1));
+                string rhsRaw = src.Substring(opIdx + 2, closeIdx - (opIdx + 2));
+                string lhs = RewriteShiftRange(src, i + 1, opIdx).Trim();
+                string rhs = RewriteShiftRange(src, opIdx + 2, closeIdx).Trim();
+                var m = SafeSmallShiftRx.Match(rhs);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int sh) && sh >= 0 && sh <= 31)
+                {
+                    if (lhs == lhsRaw.Trim() && rhs == rhsRaw.Trim())
+                    {
+                        sb.Append(src, i, closeIdx - i + 1);
+                    }
+                    else
+                    {
+                        sb.Append('(').Append(lhs).Append(' ').Append(op).Append(' ').Append(rhs).Append(')');
+                    }
+                }
+                else
+                {
+                    sb.Append(op == "<<" ? "(TEAVM_SHL(" : "(TEAVM_SHR(")
+                      .Append(lhs).Append(", ").Append(rhs).Append("))");
+                }
+            }
+            else
+            {
+                sb.Append('(').Append(RewriteShiftRange(src, i + 1, closeIdx)).Append(')');
+            }
+            i = closeIdx;
+            lastCopy = closeIdx + 1;
+        }
+        if (lastCopy < end)
+        {
+            sb.Append(src, lastCopy, end - lastCopy);
+        }
+        return sb.ToString();
+    }
+
+    private static bool TrySkipLiteralOrComment(string src, int i, int end, out int nextIdx)
+    {
+        char c = src[i];
+        if (c == '"' || c == '\'')
+        {
+            int j = i + 1;
+            while (j < end)
+            {
+                if (src[j] == '\\') { j += 2; continue; }
+                if (src[j] == c) { j++; break; }
+                j++;
+            }
+            nextIdx = Math.Min(j, end);
+            return true;
+        }
+        if (c == '/' && i + 1 < end)
+        {
+            if (src[i + 1] == '/')
+            {
+                int j = src.IndexOf('\n', i + 2);
+                nextIdx = (j < 0 || j >= end) ? end : j + 1;
+                return true;
+            }
+            if (src[i + 1] == '*')
+            {
+                int j = src.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                nextIdx = (j < 0 || j + 2 > end) ? end : j + 2;
+                return true;
+            }
+        }
+        nextIdx = i;
+        return false;
+    }
+
+    private static int FindMatchingParen(string src, int openIdx, int end)
+    {
+        int depth = 1;
+        for (int i = openIdx + 1; i < end; i++)
+        {
+            if (TrySkipLiteralOrComment(src, i, end, out int skipEnd))
+            {
+                i = skipEnd - 1;
+                continue;
+            }
+            char c = src[i];
+            if (c == '(') depth++;
+            else if (c == ')')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static bool TryInspectShiftGroup(string src, int innerStart, int innerEnd, out int opIdx, out string op)
+    {
+        opIdx = -1;
+        op = string.Empty;
+        int depth = 0;
+        for (int i = innerStart; i < innerEnd; i++)
+        {
+            if (TrySkipLiteralOrComment(src, i, innerEnd, out int skipEnd))
+            {
+                i = skipEnd - 1;
+                continue;
+            }
+            char c = src[i];
+            if (c == '(' || c == '[' || c == '{') { depth++; continue; }
+            if (c == ')' || c == ']' || c == '}')
+            {
+                depth--;
+                if (depth < 0) return false;
+                continue;
+            }
+            if (depth != 0) continue;
+
+            char next = (i + 1 < innerEnd) ? src[i + 1] : '\0';
+            if ((c == '<' && next == '<') || (c == '>' && next == '>'))
+            {
+                char after = (i + 2 < innerEnd) ? src[i + 2] : '\0';
+                if (after == '=') return false;
+                if (opIdx >= 0) return false;
+                opIdx = i;
+                op = (c == '<') ? "<<" : ">>";
+                i++;
+                continue;
+            }
+            if (c == ';' || c == ',' || c == '?' || c == ':' || c == '=' ||
+                c == '|' || c == '&' || c == '^' || c == '<')
+            {
+                return false;
+            }
+            if (c == '>' && (i == innerStart || src[i - 1] != '-'))
+            {
+                return false;
+            }
+            if (c == '!' && next == '=')
+            {
+                return false;
+            }
+        }
+        return opIdx >= 0;
     }
 
     private static string ResolveRuntimeCFile(string runtimeClassesDir, string escapedName, string legacyName)
