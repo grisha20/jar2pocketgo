@@ -606,16 +606,8 @@ public class Figure {
                     int u1 = r.ubits(uvBits), v1 = r.ubits(uvBits);
                     int u2 = r.ubits(uvBits), v2 = r.ubits(uvBits);
                     if (a < nv && b < nv && c < nv) {
-                        int o = tTriCount * 3;
-                        int uo = tTriCount * 6;
-                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
-                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
-                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
-                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
-                        tTriPat[tTriCount] = polyTPat[i];
-                        tTriTex[tTriCount] = polyTTex[i];
-                        tTriBucket[tTriCount] = bkt;
-                        tTriCount++;
+                        appendTexturedTri(rawTTriV, rawTUv, a, b, c, u0, v0, u1, v1, u2, v2,
+                                polyTPat[i], polyTTex[i], true, bkt);
                     }
                 }
                 for (int i = 0; i < numPolyT4; i++) {
@@ -630,22 +622,9 @@ public class Figure {
                     int pat = polyTPat[numPolyT3 + i];
                     int texIdx = polyTTex[numPolyT3 + i];
                     if (a < nv && b < nv && c < nv && d < nv) {
-                        int o = tTriCount * 3;
-                        int uo = tTriCount * 6;
-                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
-                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
-                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
-                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
-                        tTriPat[tTriCount] = pat; tTriTex[tTriCount] = texIdx; tTriBucket[tTriCount] = bkt;
-                        tTriCount++;
+                        appendTexturedTri(rawTTriV, rawTUv, a, b, c, u0, v0, u1, v1, u2, v2, pat, texIdx, true, bkt);
                         /* MBAC quads use Z-strip order (a,b,c,d): second tri is (b,d,c) */
-                        o = tTriCount * 3; uo = tTriCount * 6;
-                        rawTTriV[o] = b; rawTTriV[o + 1] = d; rawTTriV[o + 2] = c;
-                        rawTUv[uo] = u1; rawTUv[uo + 1] = v1;
-                        rawTUv[uo + 2] = u3; rawTUv[uo + 3] = v3;
-                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
-                        tTriPat[tTriCount] = pat; tTriTex[tTriCount] = texIdx; tTriBucket[tTriCount] = bkt;
-                        tTriCount++;
+                        appendTexturedTri(rawTTriV, rawTUv, b, d, c, u1, v1, u3, v3, u2, v2, pat, texIdx, true, bkt);
                     }
                 }
             } else if (pfmt == 1) {
@@ -656,13 +635,7 @@ public class Figure {
                     int a = r.u16(), b = r.u16(), c = r.u16();
                     int u0 = r.u8(), v0 = r.u8(), u1 = r.u8(), v1 = r.u8(), u2 = r.u8(), v2 = r.u8();
                     if (a < nv && b < nv && c < nv) {
-                        int o = tTriCount * 3; int uo = tTriCount * 6;
-                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
-                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
-                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
-                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
-                        tTriBucket[tTriCount] = bkt;
-                        tTriCount++;
+                        appendTexturedTri(rawTTriV, rawTUv, a, b, c, u0, v0, u1, v1, u2, v2, 0, 0, false, bkt);
                     }
                 }
                 for (int i = 0; i < numPolyT4; i++) {
@@ -672,20 +645,8 @@ public class Figure {
                     int a = r.u16(), b = r.u16(), c = r.u16(), d = r.u16();
                     int u0 = r.u8(), v0 = r.u8(), u1 = r.u8(), v1 = r.u8(), u2 = r.u8(), v2 = r.u8(), u3 = r.u8(), v3 = r.u8();
                     if (a < nv && b < nv && c < nv && d < nv) {
-                        int o = tTriCount * 3; int uo = tTriCount * 6;
-                        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
-                        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
-                        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
-                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
-                        tTriBucket[tTriCount] = bkt;
-                        tTriCount++;
-                        o = tTriCount * 3; uo = tTriCount * 6;
-                        rawTTriV[o] = b; rawTTriV[o + 1] = d; rawTTriV[o + 2] = c;
-                        rawTUv[uo] = u1; rawTUv[uo + 1] = v1;
-                        rawTUv[uo + 2] = u3; rawTUv[uo + 3] = v3;
-                        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
-                        tTriBucket[tTriCount] = bkt;
-                        tTriCount++;
+                        appendTexturedTri(rawTTriV, rawTUv, a, b, c, u0, v0, u1, v1, u2, v2, 0, 0, false, bkt);
+                        appendTexturedTri(rawTTriV, rawTUv, b, d, c, u1, v1, u3, v3, u2, v2, 0, 0, false, bkt);
                     }
                 }
             }
@@ -773,6 +734,25 @@ public class Figure {
             this.numBones = 0;
             applyBonePose(null);
         }
+    }
+
+    private void appendTexturedTri(
+            int[] rawTTriV, int[] rawTUv,
+            int a, int b, int c,
+            int u0, int v0, int u1, int v1, int u2, int v2,
+            int pat, int texIdx, boolean setPatTex, byte bkt) {
+        int o = tTriCount * 3;
+        int uo = tTriCount * 6;
+        rawTTriV[o] = a; rawTTriV[o + 1] = b; rawTTriV[o + 2] = c;
+        rawTUv[uo] = u0; rawTUv[uo + 1] = v0;
+        rawTUv[uo + 2] = u1; rawTUv[uo + 3] = v1;
+        rawTUv[uo + 4] = u2; rawTUv[uo + 5] = v2;
+        if (setPatTex) {
+            tTriPat[tTriCount] = pat;
+            tTriTex[tTriCount] = texIdx;
+        }
+        tTriBucket[tTriCount] = bkt;
+        tTriCount++;
     }
 
     private static final class BitReader {

@@ -110,6 +110,34 @@ static inline uint16_t midp_argb_to_565(uint32_t argb) {
     );
 }
 
+static inline uint16_t midp_blend_rgb565_a8(uint16_t fg, uint16_t bg, uint8_t a) {
+    uint32_t a5 = ((uint32_t)a + 4u) >> 3;
+    if (a5 == 0u) return bg;
+    if (a5 >= 32u) return fg;
+    uint32_t inv5 = 32u - a5;
+    uint32_t f_grb = ((uint32_t)fg | ((uint32_t)fg << 16)) & 0x07E0F81Fu;
+    uint32_t b_grb = ((uint32_t)bg | ((uint32_t)bg << 16)) & 0x07E0F81Fu;
+    uint32_t res = ((f_grb * a5 + b_grb * inv5) >> 5) & 0x07E0F81Fu;
+    return (uint16_t)(res | (res >> 16));
+}
+
+static inline void midp_fill_span_565(uint16_t *dst, int32_t count, uint16_t c565) {
+    if (count <= 0) return;
+    if ((uintptr_t)dst & 2u) {
+        *dst++ = c565;
+        count--;
+    }
+    uint32_t c32 = (uint32_t)c565 | ((uint32_t)c565 << 16);
+    uint32_t *p32 = (uint32_t *)dst;
+    while (count >= 2) {
+        *p32++ = c32;
+        count -= 2;
+    }
+    if (count > 0) {
+        *(uint16_t *)p32 = c565;
+    }
+}
+
 bool midp_gfx_init(int32_t virtual_w, int32_t virtual_h, MidpScaleMode scale_mode);
 void midp_gfx_shutdown(void);
 
