@@ -262,14 +262,18 @@ def diagnose_miyoo_sysroot(sysroot: Path, triple: str) -> Tuple[bool, str, bool]
     lib_dir = sysroot / "lib"
     usr_lib = sysroot / "usr" / "lib"
 
-    has_musl_so = lib_dir.is_dir() and any(is_elf_file(p) for p in lib_dir.glob("ld-musl-arm*.so*"))
+    is_musl = "musl" in triple.lower()
+    has_musl_so = lib_dir.is_dir() and (
+        any(is_elf_file(p) for p in lib_dir.glob("ld-musl-arm*.so*"))
+        or (is_musl and is_elf_file(lib_dir / "libc.so"))
+    )
     has_uclibc_so = is_elf_file(lib_dir / "libc.so.1") or is_elf_file(lib_dir / "libc.so.0")
     has_versioned_uclibc = lib_dir.is_dir() and any(is_elf_file(p) for p in lib_dir.glob("libuClibc-*.so*"))
     has_sdl_so = is_elf_file(usr_lib / "libSDL.so")
     has_versioned_sdl = usr_lib.is_dir() and any(is_elf_file(p) for p in usr_lib.glob("libSDL-1.2.so.*"))
     has_sdl_a = (usr_lib / "libSDL.a").is_file()
 
-    if "musl" in triple and not has_musl_so and not has_sdl_so and (has_sdl_a or (usr_lib / "libc.a").is_file()):
+    if is_musl and not has_musl_so and not has_sdl_so and (has_sdl_a or (usr_lib / "libc.a").is_file()):
         return (
             False,
             "Static-only musl toolchain detected (missing shared ld-musl-arm.so.1 / libSDL.so). "
@@ -278,7 +282,7 @@ def diagnose_miyoo_sysroot(sysroot: Path, triple: str) -> Tuple[bool, str, bool]
         )
 
     broken: List[str] = []
-    if has_versioned_uclibc and not has_uclibc_so:
+    if not is_musl and not has_musl_so and has_versioned_uclibc and not has_uclibc_so:
         broken.append("lib/libc.so.1")
     if has_versioned_sdl and not has_sdl_so:
         broken.append("usr/lib/libSDL.so")

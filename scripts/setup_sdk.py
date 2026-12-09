@@ -229,6 +229,7 @@ def _probe_miyoo_root(cand_root: Path) -> Optional[Dict[str, str]]:
         return None
     preferred = [
         "arm-miyoo-linux-uclibcgnueabi",
+        "arm-miyoo-linux-musleabi",
         "arm-buildroot-linux-uclibcgnueabi",
         "arm-buildroot-linux-musleabi",
     ]
@@ -242,7 +243,8 @@ def _probe_miyoo_root(cand_root: Path) -> Optional[Dict[str, str]]:
 
     for triple in triples:
         sysroot = cand_root / triple / "sysroot"
-        if not (sysroot / "usr" / "include").is_dir() or not (sysroot / "usr" / "lib" / "crt1.o").is_file():
+        has_crt1 = (sysroot / "usr" / "lib" / "crt1.o").is_file() or (sysroot / "lib" / "crt1.o").is_file()
+        if not (sysroot / "usr" / "include").is_dir() or not has_crt1:
             continue
         gcc_base = cand_root / "lib" / "gcc" / triple
         if not gcc_base.is_dir():
@@ -258,12 +260,14 @@ def _probe_miyoo_root(cand_root: Path) -> Optional[Dict[str, str]]:
         dyn_ok, issue_msg, static_only = diagnose_miyoo_sysroot(sysroot, triple)
 
         lib_dir = sysroot / "lib"
-        dyn_linker = "/lib/ld-uClibc.so.0"
+        dyn_linker = "/lib/ld-musl-arm.so.1" if "musl" in triple.lower() else "/lib/ld-uClibc.so.0"
         if lib_dir.is_dir():
-            if any(is_elf_file(p) for p in lib_dir.glob("ld-uClibc*.so*")) or (sysroot / "usr" / "lib" / "libc.so").is_file():
-                dyn_linker = "/lib/ld-uClibc.so.0"
-            elif any(is_elf_file(p) for p in lib_dir.glob("ld-musl-arm*.so*")):
-                dyn_linker = "/lib/ld-musl-arm.so.1"
+            musl_lds = sorted(p for p in lib_dir.glob("ld-musl-arm*.so*") if is_elf_file(p))
+            uclibc_lds = sorted(p for p in lib_dir.glob("ld-uClibc*.so*") if is_elf_file(p))
+            if musl_lds:
+                dyn_linker = f"/lib/{musl_lds[0].name}"
+            elif uclibc_lds:
+                dyn_linker = f"/lib/{uclibc_lds[0].name}"
 
         return {
             "root": str(cand_root.resolve()),
@@ -297,11 +301,11 @@ def find_miyoo_toolchain(root: Path) -> Tuple[Optional[Dict[str, str]], str]:
     for raw, src in raw_candidates:
         if not raw or not raw.is_dir():
             continue
-        probe_list = [raw]
+        probe_list = [raw, raw / "usr"]
         try:
             for sub in sorted(raw.iterdir()):
                 if sub.is_dir() and any(k in sub.name.lower() for k in ("miyoo", "sdk", "toolchain")):
-                    probe_list.append(sub)
+                    probe_list.extend([sub, sub / "usr"])
         except OSError:
             pass
         for pr in probe_list:
@@ -411,6 +415,12 @@ def build_env(root: Optional[Path] = None) -> Dict[str, str]:
         env["JAR2POCKETGO_ZIG"] = st["zig"]["path"]
     if st["miyoo"]["ok"]:
         env["JAR2POCKETGO_MIYOO_TOOLCHAIN"] = st["miyoo"]["path"]
+        if st["miyoo"].get("sysroot"):
+            env["JAR2POCKETGO_SYSROOT"] = st["miyoo"]["sysroot"]
+        if st["miyoo"].get("gcc_lib"):
+            env["JAR2POCKETGO_GCC_LIB"] = st["miyoo"]["gcc_lib"]
+        if st["miyoo"].get("dynamic_linker"):
+            env["JAR2POCKETGO_DYNAMIC_LINKER"] = st["miyoo"]["dynamic_linker"]
 
     env["PATH"] = os.pathsep.join(p for p in path_parts if p)
     return env

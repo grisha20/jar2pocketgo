@@ -187,7 +187,9 @@ class Jar2PocketGoApp(tk.Tk):
 
         ttk.Label(r1, text="Target:", style="Card.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
         target_vals = ("miyoo", "host") if (os.name == "nt" or sys.platform.startswith("linux")) else ("miyoo",)
-        ttk.Combobox(r1, textvariable=self.target_var, values=target_vals, state="readonly", width=10).grid(row=0, column=1, padx=(0, 14))
+        self.target_combo = ttk.Combobox(r1, textvariable=self.target_var, values=target_vals, state="readonly", width=10)
+        self.target_combo.grid(row=0, column=1, padx=(0, 14))
+        self.target_combo.bind("<<ComboboxSelected>>", self._on_target_changed)
 
         ttk.Label(r1, text="Output folder:", style="Card.TLabel").grid(row=0, column=2, sticky="w", padx=(0, 6))
         ttk.Entry(r1, textvariable=self.out_var).grid(row=0, column=3, sticky="ew")
@@ -325,6 +327,19 @@ class Jar2PocketGoApp(tk.Tk):
         p = Path(jar)
         slug = "".join(c.lower() if c.isalnum() else "_" for c in p.stem).strip("_") or "j2me_game"
         self.out_var.set(str(self.repo_root / "out" / f"{slug}_{self.target_var.get()}"))
+
+    def _on_target_changed(self, _event=None) -> None:
+        target = self.target_var.get()
+        cur = self.out_var.get().strip()
+        default_out = str(self.repo_root / "out" / "my_game")
+        if self.jar_var.get().strip() and (
+            not cur or cur == default_out or cur.endswith("_miyoo") or cur.endswith("_host")
+        ):
+            self._autofill_output()
+        elif cur.endswith("_miyoo"):
+            self.out_var.set(cur[: -len("_miyoo")] + f"_{target}")
+        elif cur.endswith("_host"):
+            self.out_var.set(cur[: -len("_host")] + f"_{target}")
 
     def on_browse_jar(self) -> None:
         p = filedialog.askopenfilename(
@@ -498,10 +513,11 @@ class Jar2PocketGoApp(tk.Tk):
             self._autofill_output()
             out_dir = self.out_var.get().strip()
 
+        target = self.target_var.get()
         cmd_args = [
             jar,
             "--target",
-            self.target_var.get(),
+            target,
             "-o",
             out_dir,
             "--scale",
@@ -530,11 +546,14 @@ class Jar2PocketGoApp(tk.Tk):
 
         def after_build(rc: int, _out: str) -> None:
             if rc == 0:
-                self.append_log(f"\n[SUCCESS] Build finished! Copy contents of:\n  {out_dir}\nonto your MiyooCFW SD card (main partition root).\n")
+                if target == "host":
+                    self.append_log(f"\n[SUCCESS] Build finished! Run your binary directly from:\n  {out_dir}\n")
+                else:
+                    self.append_log(f"\n[SUCCESS] Build finished! Copy contents of:\n  {out_dir}\nonto your MiyooCFW SD card (main partition root).\n")
             else:
                 self.append_log(f"\n[FAILED] Build failed with exit code {rc}.\n")
 
-        self._run_subprocess_async(cmd, f"Building ({self.target_var.get()})...", on_done=after_build)
+        self._run_subprocess_async(cmd, f"Building ({target})...", on_done=after_build)
 
 
 def main() -> int:

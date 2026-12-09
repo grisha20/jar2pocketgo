@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.11 — 2026-12-10
+
+### GUI Output Path, Linux Host Compile, `/opt/miyoo` & `musl` SDK Auto-Detection, Linux CI (GitHub Issue #1)
+- **Fixed GUI target output folder & completion message (`scripts/jar2pocketgo_gui.py`):** switching the `Target` dropdown between `miyoo` and `host` now updates the default `_miyoo`/`_host` suffix in `Output folder`, and host builds report running the generated binary directly instead of copying to an SD card.
+- **Fixed Linux `--target host` compilation (`src/Cli/Pipeline/BuildPipeline.cs`):** added `-D_GNU_SOURCE=1` and `-D_REENTRANT` to non-Windows host C flags/link commands (`platform_host_linux.c`) and resolved `crt1.o`/`crti.o`/`crtn.o` across both `usr/lib` and `lib` sysroot layouts.
+- **Fixed `/opt/miyoo` & `arm-miyoo-linux-musleabi` SDK detection (`scripts/setup_sdk.py`, `scripts/sdk_symlinks.py`, `src/Cli/Config/ToolchainProfile.cs`):** now probes `/opt/miyoo/usr` (and `<candidate>/usr`), recognizes `arm-miyoo-linux-musleabi`, prioritizes `ld-musl-arm*.so*` when choosing the dynamic linker, avoids flagging dynamic musl toolchains as broken uClibc symlinks, and exports resolved `JAR2POCKETGO_SYSROOT` / `JAR2POCKETGO_GCC_LIB` / `JAR2POCKETGO_DYNAMIC_LINKER` from Python wrappers.
+- **Added Linux & MiyooCFW Docker SDK CI (`.github/workflows/ci.yml`):** automated `ubuntu-latest` CI running Python script checks, Linux `--target host` and `--target miyoo` test suites (`01`–`07`), and `miyoocfw/toolchain:latest` `/opt/miyoo` integration builds.
+
 ## v0.2.10 — 2026-12-09
 
 ### `ACC_SYNCHRONIZED` Monitor Lowering, AMR-NB SFX, MIDI Audio & `keyRepeated` Jump Controls (GitHub Issue #2)

@@ -386,9 +386,22 @@ public static class BuildPipeline
                 "-target", GetHostZigTarget(), "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
                 "-D_POSIX_C_SOURCE=200809L"
             });
+            if (!OperatingSystem.IsWindows())
+            {
+                args.AddRange(new[] { "-D_GNU_SOURCE=1", "-D_REENTRANT" });
+            }
         }
         args.AddRange(new[] { "-I", paths.RuntimeDir });
         return args;
+    }
+
+    private static string ResolveSysrootLibFile(string sysrootDir, string fileName)
+    {
+        string usrLib = Path.Combine(sysrootDir, "usr", "lib", fileName);
+        if (File.Exists(usrLib)) return usrLib.Replace('\\', '/');
+        string rootLib = Path.Combine(sysrootDir, "lib", fileName);
+        if (File.Exists(rootLib)) return rootLib.Replace('\\', '/');
+        return usrLib.Replace('\\', '/');
     }
 
     private static string CompileAndLinkTarget(
@@ -409,6 +422,10 @@ public static class BuildPipeline
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers",
                 "-include", impH, "-include", cfgHeader
             };
+            if (!OperatingSystem.IsWindows())
+            {
+                args.Add("-D_GNU_SOURCE=1");
+            }
             if (requires3D && File.Exists(imp3dH))
             {
                 args.Add("-include");
@@ -452,7 +469,9 @@ public static class BuildPipeline
             var ldArgs = new List<string>
             {
                 "ld.lld", $"--sysroot={sr}", "-m", "armelf_linux_eabi", "-O3", "--gc-sections",
-                $"{sr}/usr/lib/crt1.o", $"{sr}/usr/lib/crti.o", $"{gl}/crtbegin.o",
+                ResolveSysrootLibFile(paths.SysrootDir, "crt1.o"),
+                ResolveSysrootLibFile(paths.SysrootDir, "crti.o"),
+                $"{gl}/crtbegin.o",
                 allObj.Replace('\\', '/'), runtimeLib.Replace('\\', '/')
             };
             if (File.Exists(amrLib))
@@ -463,7 +482,8 @@ public static class BuildPipeline
             {
                 "-L", $"{sr}/usr/lib", "-L", $"{sr}/lib", "-L", gl,
                 "-lSDL", "-lpthread", "-lm", "-lc", "-lgcc",
-                $"{gl}/crtend.o", $"{sr}/usr/lib/crtn.o",
+                $"{gl}/crtend.o",
+                ResolveSysrootLibFile(paths.SysrootDir, "crtn.o"),
                 "-dynamic-linker", paths.DynamicLinker, "-s",
                 "-o", outElf.Replace('\\', '/')
             });

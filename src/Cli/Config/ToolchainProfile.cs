@@ -255,8 +255,8 @@ public sealed class RepoPaths
         {
             if (string.IsNullOrWhiteSpace(rawRoot) || !Directory.Exists(rawRoot)) continue;
 
-            // Check root directly and 1 nested wrapper directory (e.g. .sdk/miyoo/miyoo or *_sdk-buildroot)
-            var probeRoots = new List<string> { rawRoot };
+            // Check root directly, <root>/usr, and 1 nested wrapper directory (e.g. .sdk/miyoo/miyoo or /opt/miyoo/usr)
+            var probeRoots = new List<string> { rawRoot, Path.Combine(rawRoot, "usr") };
             foreach (var sub in Directory.GetDirectories(rawRoot).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
             {
                 string name = Path.GetFileName(sub);
@@ -265,6 +265,7 @@ public sealed class RepoPaths
                     name.Contains("toolchain", StringComparison.OrdinalIgnoreCase))
                 {
                     probeRoots.Add(sub);
+                    probeRoots.Add(Path.Combine(sub, "usr"));
                 }
             }
 
@@ -290,9 +291,12 @@ public sealed class RepoPaths
 
     private static (string Sysroot, string GccLib, string DynLinker)? ProbeMiyooRoot(string root)
     {
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return null;
+
         string[] preferredTriples =
         {
             "arm-miyoo-linux-uclibcgnueabi",
+            "arm-miyoo-linux-musleabi",
             "arm-buildroot-linux-uclibcgnueabi",
             "arm-buildroot-linux-musleabi"
         };
@@ -337,7 +341,8 @@ public sealed class RepoPaths
     private static bool HasValidSysroot(string sysroot) =>
         !string.IsNullOrWhiteSpace(sysroot) &&
         Directory.Exists(Path.Combine(sysroot, "usr", "include")) &&
-        File.Exists(Path.Combine(sysroot, "usr", "lib", "crt1.o"));
+        (File.Exists(Path.Combine(sysroot, "usr", "lib", "crt1.o")) ||
+         File.Exists(Path.Combine(sysroot, "lib", "crt1.o")));
 
     private static bool IsValidElfFile(string path)
     {
@@ -363,7 +368,8 @@ public sealed class RepoPaths
         bool isMusl = sysroot.Contains("musl", StringComparison.OrdinalIgnoreCase);
 
         bool hasMuslSo = Directory.Exists(libDir) &&
-            Directory.GetFiles(libDir, "ld-musl-arm*.so*").Any(IsValidElfFile);
+            (Directory.GetFiles(libDir, "ld-musl-arm*.so*").Any(IsValidElfFile) ||
+             (isMusl && IsValidElfFile(Path.Combine(libDir, "libc.so"))));
         bool hasSdlSo = IsValidElfFile(Path.Combine(usrLib, "libSDL.so"));
         bool hasVersionedSdl = Directory.Exists(usrLib) &&
             Directory.GetFiles(usrLib, "libSDL-1.2.so.*").Any(IsValidElfFile);
@@ -374,7 +380,7 @@ public sealed class RepoPaths
             return "static-only musl toolchain lacks shared .so libs; use default uclibc or dynamic buildroot musl";
         }
 
-        if (File.Exists(Path.Combine(usrLib, "libc.so")))
+        if (!isMusl && !hasMuslSo && File.Exists(Path.Combine(usrLib, "libc.so")))
         {
             bool hasLibcSo1 = IsValidElfFile(Path.Combine(libDir, "libc.so.1")) ||
                               IsValidElfFile(Path.Combine(libDir, "libc.so.0"));
@@ -402,15 +408,17 @@ public sealed class RepoPaths
         string libDir = Path.Combine(sysroot, "lib");
         if (Directory.Exists(libDir))
         {
-            if (IsValidElfFile(Path.Combine(libDir, "ld-uClibc.so.0")) ||
-                Directory.GetFiles(libDir, "ld-uClibc*.so*").Any(IsValidElfFile) ||
-                File.Exists(Path.Combine(sysroot, "usr", "lib", "libc.so")))
-                return "/lib/ld-uClibc.so.0";
-            if (IsValidElfFile(Path.Combine(libDir, "ld-musl-arm.so.1")) ||
-                Directory.GetFiles(libDir, "ld-musl-arm*.so*").Any(IsValidElfFile))
-                return "/lib/ld-musl-arm.so.1";
+            string? muslLd = Directory.GetFiles(libDir, "ld-musl-arm*.so*").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault(IsValidElfFile);
+            if (!string.IsNullOrEmpty(muslLd))
+                return "/lib/" + Path.GetFileName(muslLd);
+
+            string? uclibcLd = Directory.GetFiles(libDir, "ld-uClibc*.so*").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault(IsValidElfFile);
+            if (!string.IsNullOrEmpty(uclibcLd))
+                return "/lib/" + Path.GetFileName(uclibcLd);
         }
-        return "/lib/ld-uClibc.so.0";
+        return sysroot.Contains("musl", StringComparison.OrdinalIgnoreCase)
+            ? "/lib/ld-musl-arm.so.1"
+            : "/lib/ld-uClibc.so.0";
     }
 
     private static string? FindOnPath(string exeName)
