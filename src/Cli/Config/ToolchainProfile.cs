@@ -439,9 +439,14 @@ public sealed class RepoPaths
 
     public static RepoPaths Discover()
     {
-        string[] starts = { Directory.GetCurrentDirectory(), AppContext.BaseDirectory };
+        var starts = new List<string>();
+        string? procDir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (!string.IsNullOrEmpty(procDir)) starts.Add(procDir);
+        starts.Add(Directory.GetCurrentDirectory());
+        if (!string.IsNullOrEmpty(AppContext.BaseDirectory)) starts.Add(AppContext.BaseDirectory);
         foreach (var s in starts)
         {
+            if (string.IsNullOrWhiteSpace(s)) continue;
             var cur = new DirectoryInfo(s);
             while (cur != null)
             {

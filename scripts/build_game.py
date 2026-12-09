@@ -41,6 +41,14 @@ def main() -> int:
 
     root = setup_sdk.repo_root()
     st = setup_sdk.detect_status(root)
+    if not st.get("workspace_ok", True):
+        print(
+            f"[ERROR] jar2pocketgo workspace files (src/, toolchains/) not found in: {root}\n"
+            "Extract the full portable release archive instead of running a standalone GUI binary from Downloads/Temp.",
+            file=sys.stderr,
+        )
+        return 1
+
     need_miyoo = args.target == "miyoo"
     ready = st["ready_miyoo"] if need_miyoo else st["ready_host"]
 
@@ -57,8 +65,6 @@ def main() -> int:
             setup_sdk.print_status(st)
             return 1
 
-    dotnet_exe = st["dotnet"]["path"]
-    cli_proj = str(root / "src" / "Cli" / "jar2pocketgo.csproj")
     env = setup_sdk.build_env(root)
 
     # Normalize relative -o / --out / --jad against caller's CWD before running from repo root
@@ -81,18 +87,17 @@ def main() -> int:
         default_out = (Path.cwd() / "out" / f"{slug}_{args.target}").resolve()
         norm_extra.extend(["-o", str(default_out)])
 
-    cmd = [
-        dotnet_exe,
-        "run",
-        "--project",
-        cli_proj,
-        "--",
-        "build",
-        str(jar_path),
-        "--target",
-        args.target,
-        *norm_extra,
-    ]
+    cmd = setup_sdk.build_cli_command(
+        root,
+        st,
+        [
+            "build",
+            str(jar_path),
+            "--target",
+            args.target,
+            *norm_extra,
+        ],
+    )
     print(f"[build_game] Building {jar_path.name} for --target {args.target}...", flush=True)
     # Explicitly pipe and flush stdout/stderr so logs are preserved even under pythonw / frozen GUI parents.
     creationflags = 0x08000000 if os.name == "nt" and getattr(sys.stdout, "fileno", None) is None else 0

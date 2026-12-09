@@ -119,10 +119,10 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 ## Быстрый старт (Windows / Linux / macOS)
 
-Нужен **Python 3.8+**. Недостающие SDK (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, тулчейн `MiyooCFW`) подхватываются из системы (`PATH`, `/opt/miyoo`, `.sdk/`) или автоматически скачиваются в `.sdk/` при первом запуске:
-
-- **GUI (`tkinter`, без `pip`):** `jar2pocketgo-gui.bat` (Windows), `./jar2pocketgo-gui.sh` (Linux/macOS) или готовый standalone-бинарник PyInstaller из GitHub Releases (локальная сборка: `py scripts/build_gui_release.py`).
-- **Сборка в один клик:** перетащите `.jar` на `jar2pocketgo.bat` или выполните:
+- **Проще всего («из коробки»):** скачайте готовый портативный архив `jar2pocketgo-windows-x64.zip` или `jar2pocketgo-linux-x64.tar.gz` из [GitHub Releases](https://github.com/grisha20/jar2pocketgo/releases), распакуйте в любую папку и запустите `jar2pocketgo-gui` (`jar2pocketgo-gui.exe` на Windows) — не нужны ни Python/`tkinter`, ни `git`, ни `.NET 9 SDK` (внутри уже есть собранный CLI; кнопка **Setup / Download SDK** докачает только JDK, Zig и тулчейн Miyoo).
+- **Из исходников (нужен Python 3.8+):** недостающие SDK (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, тулчейн `MiyooCFW`) подхватываются из системы (`PATH`, `/opt/miyoo`, `.sdk/`) или автоматически скачиваются в `.sdk/` при первом запуске:
+  - **GUI (`tkinter`, без `pip`):** `jar2pocketgo-gui.bat` (Windows) или `./jar2pocketgo-gui.sh` (Linux/macOS).
+  - **Сборка в один клик:** перетащите `.jar` на `jar2pocketgo.bat` или выполните:
 ```bash
 # Windows:  .\jar2pocketgo.bat path\to\game.jar
 # Linux/macOS:

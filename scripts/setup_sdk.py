@@ -51,10 +51,12 @@ USER_AGENT = "jar2pocketgo-setup/0.2"
 
 
 def repo_root() -> Path:
-    if getattr(sys, "frozen", False):
-        starts = [Path(sys.executable).resolve().parent, Path.cwd().resolve()]
-    else:
-        starts = [Path(__file__).resolve().parent, Path.cwd().resolve()]
+    frozen = bool(getattr(sys, "frozen", False))
+    starts = (
+        [Path(sys.executable).resolve().parent, Path.cwd().resolve()]
+        if frozen
+        else [Path(__file__).resolve().parent, Path.cwd().resolve()]
+    )
     for base in starts:
         cur = base
         while True:
@@ -66,7 +68,7 @@ def repo_root() -> Path:
             if cur.parent == cur:
                 break
             cur = cur.parent
-    return Path(__file__).resolve().parent.parent
+    return Path(sys.executable).resolve().parent if frozen else Path(__file__).resolve().parent.parent
 
 
 def sdk_dir(root: Path) -> Path:
@@ -304,9 +306,37 @@ def find_miyoo_toolchain(root: Path) -> Tuple[Optional[Dict[str, str]], str]:
     return None, "missing"
 
 
+def find_prebuilt_cli(root: Path) -> Tuple[Optional[str], str]:
+    exe = exe_name("jar2pocketgo")
+    candidates = [
+        (os.environ.get("JAR2POCKETGO_CLI"), "env"),
+        (str(root / "bin" / exe), "bundled"),
+        (str(root / exe), "bundled"),
+    ]
+    for cand, src in candidates:
+        if cand and Path(cand).is_file():
+            return str(Path(cand).resolve()), src
+    return None, "missing"
+
+
+def build_cli_command(root: Path, st: Dict[str, object], cli_args: List[str]) -> List[str]:
+    cli_info = st.get("cli", {})
+    if isinstance(cli_info, dict) and cli_info.get("ok") and cli_info.get("path"):
+        return [str(cli_info["path"]), *cli_args]
+    dotnet_exe = str(st["dotnet"]["path"])
+    cli_proj = str(root / "src" / "Cli" / "jar2pocketgo.csproj")
+    return [dotnet_exe, "run", "--project", cli_proj, "--", *cli_args]
+
+
 def detect_status(root: Optional[Path] = None) -> Dict[str, object]:
     root = root or repo_root()
     os_key, arch_key = host_platform()
+    workspace_ok = (
+        (root / "toolchains" / "profiles.json").is_file()
+        and (root / "src" / "Runtime").is_dir()
+        and (root / "src" / "MidpShims").is_dir()
+    )
+    cli_exe, cli_src = find_prebuilt_cli(root)
     dotnet_exe, dotnet_ver, dotnet_src = find_dotnet(root)
     jdk_home, jdk_src = find_jdk(root)
     zig_exe, zig_src = find_zig(root)
@@ -318,7 +348,9 @@ def detect_status(root: Optional[Path] = None) -> Dict[str, object]:
     status = {
         "repo_root": str(root),
         "sdk_dir": str(sdk_dir(root)),
+        "workspace_ok": workspace_ok,
         "platform": {"os": os_key, "arch": arch_key},
+        "cli": {"ok": cli_exe is not None, "path": cli_exe or "", "source": cli_src},
         "dotnet": {"ok": dotnet_exe is not None, "path": dotnet_exe or "", "version": dotnet_ver or "", "source": dotnet_src},
         "jdk": {"ok": jdk_home is not None, "path": jdk_home or "", "source": jdk_src},
         "zig": {"ok": zig_exe is not None, "path": zig_exe or "", "source": zig_src},
@@ -335,16 +367,19 @@ def detect_status(root: Optional[Path] = None) -> Dict[str, object]:
         },
         "teavm": {"ok": teavm_ok, "path": str(root / "toolchains" / "teavm")},
     }
+    has_cli = bool(status["cli"]["ok"] or status["dotnet"]["ok"])
     status["ready_miyoo"] = bool(
-        status["dotnet"]["ok"]
+        workspace_ok
+        and has_cli
         and status["jdk"]["ok"]
         and status["zig"]["ok"]
         and status["miyoo"]["ok"]
         and status["teavm"]["ok"]
     )
     status["ready_host"] = bool(
-        os_key in ("windows", "linux")
-        and status["dotnet"]["ok"]
+        workspace_ok
+        and os_key in ("windows", "linux")
+        and has_cli
         and status["jdk"]["ok"]
         and status["zig"]["ok"]
         and status["teavm"]["ok"]
@@ -592,16 +627,24 @@ def print_status(st: Dict[str, object]) -> None:
     print(f"jar2pocketgo SDK status ({plat['os']}/{plat['arch']}):")
     print(f"  Repo root: {st['repo_root']}")
     print(f"  Local SDK: {st['sdk_dir']}")
+    if not st.get("workspace_ok", True):
+        print("  [ERROR] jar2pocketgo workspace files (src/, toolchains/) not found! Extract the full portable archive.")
     print()
 
-    def row(label: str, info: Dict[str, object], extra: str = "") -> None:
-        tag = "[OK]     " if info["ok"] else "[MISSING]"
+    def row(label: str, info: Dict[str, object], extra: str = "", ok_override: Optional[str] = None) -> None:
+        tag = ok_override or ("[OK]     " if info["ok"] else "[MISSING]")
         src = f"({info.get('source', '')})" if info.get("source") else ""
         path = info.get("path") or "(not found)"
         print(f"  {tag} {label:<12} {src:<12} {path}{extra}")
 
+    cli = st.get("cli", {})
+    if isinstance(cli, dict) and cli.get("ok"):
+        row("CLI Binary", cli)
     dn = st["dotnet"]
-    row(".NET 9 SDK", dn, f" [v{dn['version']}]" if dn.get("version") else "")
+    if isinstance(cli, dict) and cli.get("ok") and not dn["ok"]:
+        print("  [SKIP]   .NET 9 SDK   (not needed) using bundled CLI")
+    else:
+        row(".NET 9 SDK", dn, f" [v{dn['version']}]" if dn.get("version") else "")
     row("Java JDK", st["jdk"])
     row(f"Zig {ZIG_VERSION}", st["zig"])
     mi = st["miyoo"]
@@ -629,10 +672,17 @@ def ensure_sdk(
         fix_windows_symlinks(local_miyoo)
 
     st = detect_status(root)
+    if not st.get("workspace_ok", True):
+        raise RuntimeError(
+            f"jar2pocketgo workspace files (src/, toolchains/) not found in {root}. "
+            "Extract the full portable release archive before running."
+        )
 
     want = set(components) if components else {"dotnet", "jdk", "zig", "miyoo"}
     if not need_miyoo and not components:
         want.discard("miyoo")
+    if not components and st.get("cli", {}).get("ok") and not force_local:
+        want.discard("dotnet")
 
     if "dotnet" in want and (force_local or not st["dotnet"]["ok"]):
         install_dotnet(root, dry_run=dry_run)

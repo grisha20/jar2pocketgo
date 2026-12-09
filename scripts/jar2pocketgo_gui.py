@@ -70,7 +70,13 @@ class Jar2PocketGoApp(tk.Tk):
             self._autofill_output()
 
         self.refresh_sdk_status()
-        self.append_log("jar2pocketgo ready. Select a .jar file and click 'Inspect' or 'Build Game'.\n")
+        if not self.sdk_status.get("workspace_ok", True):
+            self.append_log(
+                f"[ERROR] jar2pocketgo workspace files (src/, toolchains/) were not found in:\n  {self.repo_root}\n"
+                "Please extract the full portable release archive instead of running a standalone GUI binary alone.\n"
+            )
+        else:
+            self.append_log("jar2pocketgo ready. Select a .jar file and click 'Inspect' or 'Build Game'.\n")
         self.after(60, self._poll_queue)
 
     def _setup_style(self) -> None:
@@ -284,21 +290,32 @@ class Jar2PocketGoApp(tk.Tk):
         st = setup_sdk.detect_status(self.repo_root)
         self.sdk_status = st
         names = {"dotnet": ".NET 9", "jdk": "JDK", "zig": "Zig 0.13", "miyoo": "Miyoo SDK"}
+        has_cli = bool(st.get("cli", {}).get("ok"))
         for key, title in names.items():
-            ok = bool(st[key]["ok"])
             lbl = self.badge_labels[key]
+            if key == "dotnet" and has_cli:
+                lbl.configure(text=" CLI: BUNDLED ", bg="#dcfce7", fg="#166534")
+                continue
+            ok = bool(st[key]["ok"])
             if ok:
                 lbl.configure(text=f" {title}: OK ", bg="#dcfce7", fg="#166534")
             else:
                 lbl.configure(text=f" {title}: MISSING ", bg="#ffedd5", fg="#9a3412")
 
-        if st["ready_miyoo"]:
+        if not st.get("workspace_ok", True):
+            self.sdk_detail_var.set(f"Workspace files (src/, toolchains/) not found in {self.repo_root}. Extract the full portable archive!")
+        elif st["ready_miyoo"]:
             mi = st["miyoo"]
             self.sdk_detail_var.set(f"Ready for MiyooCFW ({mi['triple']}, {mi['dynamic_linker']})  |  Zig: {Path(st['zig']['path']).name}")
         elif st["miyoo"].get("issue"):
             self.sdk_detail_var.set(f"Miyoo SDK issue: {st['miyoo']['issue']}")
         else:
-            missing = [names[k] for k in ("dotnet", "jdk", "zig", "miyoo") if not st[k]["ok"]]
+            missing = [
+                names[k] for k in ("dotnet", "jdk", "zig", "miyoo")
+                if not st[k]["ok"] and not (k == "dotnet" and has_cli)
+            ]
+            if not st.get("teavm", {}).get("ok"):
+                missing.append("TeaVM")
             self.sdk_detail_var.set(f"Missing: {', '.join(missing)}. Click 'Setup / Download SDK' to install automatically.")
 
     def _autofill_output(self) -> None:
@@ -411,7 +428,19 @@ class Jar2PocketGoApp(tk.Tk):
             except Exception:
                 pass
 
+    def _check_workspace_ready(self) -> bool:
+        if self.sdk_status.get("workspace_ok", True):
+            return True
+        messagebox.showerror(
+            "Incomplete Folder",
+            f"jar2pocketgo workspace files (src/, toolchains/) were not found in:\n{self.repo_root}\n\n"
+            "Please extract the full portable release archive instead of running a standalone GUI binary from Downloads.",
+        )
+        return False
+
     def on_setup_sdk(self) -> None:
+        if not self._check_workspace_ready():
+            return
         cmd = _worker_cmd("--worker-setup", "setup_sdk.py", [])
         self._run_subprocess_async(
             cmd,
@@ -422,18 +451,22 @@ class Jar2PocketGoApp(tk.Tk):
         )
 
     def on_inspect(self) -> None:
+        if not self._check_workspace_ready():
+            return
         jar = self.jar_var.get().strip()
         if not jar or not Path(jar).is_file():
             messagebox.showwarning("Missing JAR", "Please select a valid .jar file first.")
             return
-        if not self.sdk_status.get("dotnet", {}).get("ok"):
+        has_cli = bool(self.sdk_status.get("cli", {}).get("ok"))
+        has_dn = bool(self.sdk_status.get("dotnet", {}).get("ok"))
+        if not has_cli and not has_dn:
             messagebox.showwarning("Missing .NET 9 SDK", "Please click 'Setup / Download SDK' first to install .NET 9.")
             return
-        dotnet_exe = self.sdk_status["dotnet"]["path"]
-        cmd = [dotnet_exe, "run", "--project", str(self.repo_root / "src" / "Cli" / "jar2pocketgo.csproj"), "--", "inspect", jar]
+        cli_args = ["inspect", jar]
         jad = self.jad_var.get().strip()
         if jad and Path(jad).is_file():
-            cmd.extend(["--jad", jad])
+            cli_args.extend(["--jad", jad])
+        cmd = setup_sdk.build_cli_command(self.repo_root, self.sdk_status, cli_args)
 
         def after_inspect(rc: int, out: str) -> None:
             if rc != 0:
@@ -453,6 +486,8 @@ class Jar2PocketGoApp(tk.Tk):
         self._run_subprocess_async(cmd, "Inspecting JAR...", on_done=after_inspect)
 
     def on_build(self) -> None:
+        if not self._check_workspace_ready():
+            return
         jar = self.jar_var.get().strip()
         if not jar or not Path(jar).is_file():
             messagebox.showwarning("Missing JAR", "Please select a valid .jar file first.")

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.8 — 2026-12-09
+
+### Out-of-the-Box Portable Release Bundles (No Python / `.NET 9 SDK` / `git` Required)
+- **Self-contained portable archives (`jar2pocketgo-windows-x64.zip`, `jar2pocketgo-linux-x64.tar.gz`):** added `scripts/build_portable_release.py` and updated `.github/workflows/release-gui.yml` to publish ready-to-run portable folders containing the PyInstaller GUI, a self-contained single-file `bin/jar2pocketgo[.exe]`, `src/Runtime/`, `src/MidpShims/`, and `toolchains/` (TeaVM + configs).
+- **Bundled CLI support (`scripts/setup_sdk.py`, `scripts/build_game.py`, `scripts/jar2pocketgo_gui.py`, `ToolchainProfile.cs`):** automatically detects `bin/jar2pocketgo[.exe]` (`Environment.ProcessPath` discovery), displays `CLI: BUNDLED` in the GUI, and skips downloading `.NET 9 SDK`.
+- **Safe `repo_root()` resolution in frozen PyInstaller mode:** fixed standalone GUI fallback so running outside a repository never defaults `repo_root` or output directories into `Temp\_MEI*`, showing a clear missing-workspace diagnostic instead.
+
 ## v0.2.7 — 2026-12-09
 
 ### Windows SDK, `.bat` & GUI Fixes (GitHub Issue #1)

@@ -119,10 +119,10 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 ## Quick Start (Windows / Linux / macOS)
 
-Requires **Python 3.8+**. Missing SDKs (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, `MiyooCFW` toolchain) are auto-detected (`PATH`, `/opt/miyoo`, `.sdk/`) or downloaded into `.sdk/` on first run:
-
-- **GUI (`tkinter`, stdlib only):** run `jar2pocketgo-gui.bat` (Windows) or `./jar2pocketgo-gui.sh` (Linux/macOS), or grab a standalone PyInstaller GUI binary from GitHub Releases (or build locally with `py scripts/build_gui_release.py`).
-- **One-click CLI:** drag-and-drop a `.jar` onto `jar2pocketgo.bat`, or run:
+- **Easiest (zero dependencies):** download `jar2pocketgo-windows-x64.zip` or `jar2pocketgo-linux-x64.tar.gz` from [GitHub Releases](https://github.com/grisha20/jar2pocketgo/releases), extract anywhere, and run `jar2pocketgo-gui` (`jar2pocketgo-gui.exe` on Windows) — no Python, `tkinter`, `git`, or `.NET 9 SDK` needed (clicks **Setup / Download SDK** for JDK, Zig, and Miyoo toolchain).
+- **From source (requires Python 3.8+):** missing SDKs (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, `MiyooCFW` toolchain) are auto-detected (`PATH`, `/opt/miyoo`, `.sdk/`) or downloaded into `.sdk/` on first run:
+  - **GUI (`tkinter`, stdlib only):** run `jar2pocketgo-gui.bat` (Windows) or `./jar2pocketgo-gui.sh` (Linux/macOS).
+  - **One-click CLI:** drag-and-drop a `.jar` onto `jar2pocketgo.bat`, or run:
 ```bash
 # Windows:  .\jar2pocketgo.bat path\to\game.jar
 # Linux/macOS:
