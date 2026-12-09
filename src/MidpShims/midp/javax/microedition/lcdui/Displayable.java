@@ -63,6 +63,8 @@ public abstract class Displayable {
 
     public void internalKeyEvent(int keyCode, boolean pressed) {}
 
+    public void internalKeyRepeated(int keyCode) {}
+
     protected Command findLeftCommand() {
         Command best = null;
         for (int i = 0; i < commands.size(); i++) {

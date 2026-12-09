@@ -34,7 +34,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 - **3D и вендорные API:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (нативный скиннинг на ARMv5TE C++), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный `Loader` `.m3g` (с zlib), `Camera`, `Fog`, ключевая анимация.
   - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) нативная оценка треков и скиннинг на C++, дедупликация вершин (`g_vcache` + кэш бакетов), целочисленная тригонометрия `AffineTrans`, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
-  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + WAV + `playTone`.
+  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + WAV + AMR-NB (`opencore-amr`) + `playTone`.
 - **Портретные игры `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `FIT` и полноэкранный `ROT90` с автоповоротом крестовины.
 
 ---
@@ -137,7 +137,7 @@ python3 scripts/setup_sdk.py --repair         # Windows: починит 0-бай
 
 Свои пути можно задать переменными `JAR2POCKETGO_JAVA_HOME` (`JAVA_HOME`), `JAR2POCKETGO_ZIG`, `JAR2POCKETGO_MIYOO_TOOLCHAIN`, `JAR2POCKETGO_SYSROOT`, `JAR2POCKETGO_GCC_LIB`, `JAR2POCKETGO_DYNAMIC_LINKER`.
 
-> TeaVM `0.14.1` и патчи SPI (`CoroutineTransformation`, `TypeInferer`, `SimpleFileNameProvider` в `teavm-spi-fix.jar`) уже включены в `toolchains/teavm/`.
+> TeaVM `0.14.1` и патчи SPI (`SynchronizedMethodTransformer`, `CoroutineTransformation`, `TypeInferer`, `SimpleFileNameProvider` в `teavm-spi-fix.jar`) уже включены в `toolchains/teavm/`.
 
 ---
 
@@ -171,7 +171,7 @@ dotnet run --project src/Cli -- test-suite --target miyoo
 
 | Комбинация / кнопка | Действие |
 | :--- | :--- |
-| **D-Pad / A / B / X / Y / L1 / R1 / START** | Раскладка J2ME из `game.cfg` (в режиме `ROT90` крестовина поворачивается автоматически) |
+| **D-Pad / A / B / X / Y / L1 / R1 / START** | Раскладка J2ME из `game.cfg` (по умолчанию: `A` = Fire, `X` = Up / Прыжок, `START`/`B` = софткеи, `Y` = `9`, `L1`/`R1` = `*`/`#`; в режиме `ROT90` крестовина поворачивается автоматически) |
 | **`SELECT + <кнопка>` (`sel_*` в `game.cfg`)** | Второе игровое действие по аккорду (например, [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)) |
 | **Короткий `SELECT`** | Оверлей-меню (виртуальная клавиатура `0`–`9`, `*`, `#`, режим масштаба, Debug HUD, выход) |
 | **`SELECT + L1` / `SELECT + R1`** | Переключение масштабирования: `FIT` → `CTR` → `ROT90` → `FULL` |

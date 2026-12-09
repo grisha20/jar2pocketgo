@@ -101,6 +101,7 @@ void midp_input_set_binding(MidpPhysicalButton btn, int32_t j2me_keycode);
 
 /* Called by platform HAL when physical button state changes */
 void midp_input_on_physical_button(MidpPhysicalButton btn, bool pressed, bool rotate90_active);
+void midp_input_tick(uint32_t now_ms);
 
 /* Polled by Java Canvas / GameCanvas runtime */
 bool midp_input_pop_event(MidpKeyEvent *out_evt);

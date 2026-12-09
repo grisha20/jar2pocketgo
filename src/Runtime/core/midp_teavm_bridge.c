@@ -217,7 +217,7 @@ int32_t midp_c_input_poll(void *out_pair) {
     if (!midp_input_pop_event(&evt)) return 0;
     int32_t *p = (int32_t *)out_pair;
     p[0] = evt.key_code;
-    p[1] = evt.is_pressed ? 1 : 0;
+    p[1] = evt.is_pressed ? (evt.is_repeat ? 2 : 1) : 0;
     return 1;
 }
 int32_t midp_c_input_gc_states(void) { return (int32_t)midp_input_get_gamecanvas_states(); }

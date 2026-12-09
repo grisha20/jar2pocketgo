@@ -70,7 +70,8 @@ public final class MidpRuntime {
             Displayable cur = d.getCurrent();
             while (NativeBridge.cInputPoll(Address.ofData(keyPair)) != 0) {
                 if (cur != null) {
-                    cur.internalKeyEvent(keyPair[0], keyPair[1] != 0);
+                    if (keyPair[1] == 2) cur.internalKeyRepeated(keyPair[0]);
+                    else cur.internalKeyEvent(keyPair[0], keyPair[1] != 0);
                 }
             }
             d.internalPumpSerially();

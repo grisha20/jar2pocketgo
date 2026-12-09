@@ -1,6 +1,7 @@
 #include "midp_input.h"
 #include "../core/midp_core.h"
 #include "../gfx/midp_gfx.h"
+#include "../platform/midp_platform.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -14,7 +15,9 @@ extern void midp_hw_fill_rect(uint16_t *hw_fb, int32_t hw_w, int32_t hw_h,
 extern uint8_t midp_core_debug_hud_enabled(void);
 extern void midp_core_set_debug_hud(uint8_t enabled);
 
-#define INPUT_QUEUE_CAP 64
+#define INPUT_QUEUE_CAP    64
+#define REPEAT_INITIAL_MS  180u
+#define REPEAT_INTERVAL_MS 55u
 
 static MidpKeyConfig g_kcfg;
 static MidpKeyEvent g_queue[INPUT_QUEUE_CAP];
@@ -22,6 +25,7 @@ static int32_t g_q_head = 0;
 static int32_t g_q_tail = 0;
 
 static bool g_phys_held[MIDP_BTN_COUNT];
+static uint32_t g_phys_next_repeat_ms[MIDP_BTN_COUNT];
 static int32_t g_sel_active_code[MIDP_BTN_COUNT];
 static uint32_t g_gc_held_mask = 0;
 static uint32_t g_gc_latch_mask = 0;
@@ -35,15 +39,19 @@ static int32_t g_ov_col = 1; /* 0..2 = keypad, 3 = menu column */
 static int32_t g_ov_row = 1; /* 0..3 */
 static int32_t g_ov_virtual_key = 0;
 
-static void push_key_event(int32_t code, bool pressed) {
+static void push_key_event_ex(int32_t code, bool pressed, bool is_repeat) {
     int32_t next = (g_q_tail + 1) % INPUT_QUEUE_CAP;
     if (next == g_q_head) {
         g_q_head = (g_q_head + 1) % INPUT_QUEUE_CAP;
     }
     g_queue[g_q_tail].key_code = code;
     g_queue[g_q_tail].is_pressed = pressed ? 1 : 0;
-    g_queue[g_q_tail].is_repeat = 0;
+    g_queue[g_q_tail].is_repeat = is_repeat ? 1 : 0;
     g_q_tail = next;
+}
+
+static void push_key_event(int32_t code, bool pressed) {
+    push_key_event_ex(code, pressed, false);
 }
 
 static uint32_t action_bit_for_key(int32_t key_code) {
@@ -85,6 +93,7 @@ static void recompute_gc_held(void) {
 void midp_input_init(MidpSoftkeyPreset preset) {
     memset(&g_kcfg, 0, sizeof(g_kcfg));
     memset(g_phys_held, 0, sizeof(g_phys_held));
+    memset(g_phys_next_repeat_ms, 0, sizeof(g_phys_next_repeat_ms));
     memset(g_sel_active_code, 0, sizeof(g_sel_active_code));
     g_q_head = g_q_tail = 0;
     g_gc_held_mask = 0;
@@ -100,7 +109,7 @@ void midp_input_init(MidpSoftkeyPreset preset) {
     g_kcfg.bindings[MIDP_BTN_LEFT]  = MIDP_KEY_LEFT;
     g_kcfg.bindings[MIDP_BTN_RIGHT] = MIDP_KEY_RIGHT;
     g_kcfg.bindings[MIDP_BTN_A]     = MIDP_KEY_FIRE;
-    g_kcfg.bindings[MIDP_BTN_X]     = MIDP_KEY_NUM7;
+    g_kcfg.bindings[MIDP_BTN_X]     = MIDP_KEY_UP;
     g_kcfg.bindings[MIDP_BTN_Y]     = MIDP_KEY_NUM9;
     g_kcfg.bindings[MIDP_BTN_L1]    = MIDP_KEY_STAR;
     g_kcfg.bindings[MIDP_BTN_R1]    = MIDP_KEY_POUND;
@@ -267,6 +276,46 @@ static MidpPhysicalButton apply_dpad_rotation(MidpPhysicalButton btn, bool rotat
     }
 }
 
+static bool is_repeatable_keycode(int32_t code) {
+    switch (code) {
+        case MIDP_KEY_UP:
+        case MIDP_KEY_DOWN:
+        case MIDP_KEY_LEFT:
+        case MIDP_KEY_RIGHT:
+        case MIDP_KEY_NUM2:
+        case MIDP_KEY_NUM4:
+        case MIDP_KEY_NUM6:
+        case MIDP_KEY_NUM8:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool any_other_held_for_code(MidpPhysicalButton exclude_btn, int32_t code) {
+    if (code == 0) return false;
+    for (int32_t i = 0; i < MIDP_BTN_COUNT; i++) {
+        if ((MidpPhysicalButton)i != exclude_btn && g_phys_held[i] && g_kcfg.bindings[i] == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void preserve_held_horiz_direction(int32_t acting_code, uint32_t now_ms) {
+    if (acting_code == MIDP_KEY_LEFT || acting_code == MIDP_KEY_RIGHT) return;
+    static const MidpPhysicalButton dirs[2] = { MIDP_BTN_LEFT, MIDP_BTN_RIGHT };
+    for (int i = 0; i < 2; i++) {
+        MidpPhysicalButton dir = dirs[i];
+        int32_t dcode = g_kcfg.bindings[dir];
+        if (g_phys_held[dir] && (dcode == MIDP_KEY_LEFT || dcode == MIDP_KEY_RIGHT)) {
+            push_key_event_ex(dcode, true, true);
+            uint32_t next = now_ms + REPEAT_INTERVAL_MS;
+            g_phys_next_repeat_ms[dir] = next ? next : 1u;
+        }
+    }
+}
+
 void midp_input_on_physical_button(MidpPhysicalButton btn, bool pressed, bool rotate90_active) {
     if (btn < 0 || btn >= MIDP_BTN_COUNT) return;
 
@@ -332,12 +381,45 @@ void midp_input_on_physical_button(MidpPhysicalButton btn, bool pressed, bool ro
     g_phys_held[mapped_btn] = pressed;
 
     int32_t j2me_code = g_kcfg.bindings[mapped_btn];
-    if (j2me_code != 0) {
-        push_key_event(j2me_code, pressed);
-        /* Also send corresponding NUM key on D-Pad? Many games rely on getGameAction or keyCode directly;
-           send primary key_code and let getGameAction resolve both arrows & 2/4/6/8! */
+    uint32_t now_ms = midp_plat_ticks_ms();
+    if (pressed) {
+        if (is_repeatable_keycode(j2me_code)) {
+            uint32_t next = now_ms + REPEAT_INITIAL_MS;
+            g_phys_next_repeat_ms[mapped_btn] = next ? next : 1u;
+        } else {
+            g_phys_next_repeat_ms[mapped_btn] = 0;
+        }
+        if (j2me_code != 0) {
+            push_key_event_ex(j2me_code, true, false);
+            preserve_held_horiz_direction(j2me_code, now_ms);
+        }
+    } else {
+        g_phys_next_repeat_ms[mapped_btn] = 0;
+        if (j2me_code != 0) {
+            if (!any_other_held_for_code(mapped_btn, j2me_code)) {
+                push_key_event_ex(j2me_code, false, false);
+            }
+            preserve_held_horiz_direction(j2me_code, now_ms);
+        }
     }
     recompute_gc_held();
+}
+
+void midp_input_tick(uint32_t now_ms) {
+    if (g_overlay_open || g_select_held) return;
+    for (int32_t i = 0; i < MIDP_BTN_COUNT; i++) {
+        if (!g_phys_held[i] || g_phys_next_repeat_ms[i] == 0) continue;
+        int32_t code = g_kcfg.bindings[i];
+        if (!is_repeatable_keycode(code)) {
+            g_phys_next_repeat_ms[i] = 0;
+            continue;
+        }
+        if ((int32_t)(now_ms - g_phys_next_repeat_ms[i]) >= 0) {
+            push_key_event_ex(code, true, true);
+            uint32_t next = now_ms + REPEAT_INTERVAL_MS;
+            g_phys_next_repeat_ms[i] = next ? next : 1u;
+        }
+    }
 }
 
 bool midp_input_pop_event(MidpKeyEvent *out_evt) {

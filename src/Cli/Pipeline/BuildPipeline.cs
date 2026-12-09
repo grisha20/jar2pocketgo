@@ -31,6 +31,7 @@ public static class BuildPipeline
         string shimsJar = EnsureMidpShims(paths, include3D: false);
         string? shims3DJar = info.Requires3D ? EnsureMidpShims(paths, include3D: true) : null;
         string runtimeLib = EnsureRuntimeLib(paths, opts.Target);
+        string amrLib = EnsureAmrLib(paths, opts.Target);
         string? runtime3DLib = info.Requires3D ? Ensure3DLib(paths, opts.Target) : null;
 
         string workDir = Path.Combine(paths.BuildDir, "work", $"{slug}_{opts.Target}");
@@ -97,11 +98,11 @@ public static class BuildPipeline
 
         TeaVmPostProcessor.Process(cOutDir);
 
-        // 5. Compile TeaVM all.c and link with libmidp_sdl.a (+ libmidp_3d.a if 3D)
+        // 5. Compile TeaVM all.c and link with libmidp_sdl.a + libmidp_amr.a (+ libmidp_3d.a if 3D)
         string outBin = CompileAndLinkTarget(
             paths, opts.Target, info.Requires3D,
             cOutDir, workDir, cfgHeader,
-            runtimeLib, runtime3DLib, gameDir, slug);
+            runtimeLib, amrLib, runtime3DLib, gameDir, slug);
 
         // 6. Generate gmenu2x shortcut for MiyooCFW
         if (opts.Target == "miyoo")
@@ -284,6 +285,75 @@ public static class BuildPipeline
         return libOut;
     }
 
+    public static string EnsureAmrLib(RepoPaths paths, string target)
+    {
+        string objDir = Path.Combine(paths.BuildDir, $"runtime_amr_{target}");
+        Directory.CreateDirectory(objDir);
+        string libOut = Path.Combine(objDir, "libmidp_amr.a");
+
+        string amrRoot = Path.Combine(paths.RuntimeDir, "third_party", "opencore-amr");
+        if (!Directory.Exists(amrRoot)) return libOut;
+
+        var cppFiles = Directory.GetFiles(amrRoot, "*.cpp", SearchOption.AllDirectories)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToArray();
+        var headers = Directory.GetFiles(amrRoot, "*.h", SearchOption.AllDirectories);
+        if (cppFiles.Length == 0) return libOut;
+        if (!NeedsRebuild(libOut, cppFiles.Concat(headers))) return libOut;
+
+        CleanStaleArchive(objDir, libOut);
+
+        string osclDir = Path.Combine(amrRoot, "oscl");
+        string gsmBase = Path.Combine(amrRoot, "opencore", "codecs_v2", "audio", "gsm_amr");
+        string decSrc = Path.Combine(gsmBase, "amr_nb", "dec", "src");
+        string decInc = Path.Combine(gsmBase, "amr_nb", "dec", "include");
+        string comInc = Path.Combine(gsmBase, "amr_nb", "common", "include");
+        string comSrc = Path.Combine(gsmBase, "amr_nb", "common", "src");
+        string comDecInc = Path.Combine(gsmBase, "common", "dec", "include");
+
+        var objs = new List<string>();
+        foreach (var cpp in cppFiles)
+        {
+            string obj = Path.Combine(objDir, Path.GetFileNameWithoutExtension(cpp) + ".o");
+            objs.Add(obj);
+            var args = new List<string> { "c++" };
+            if (target == "miyoo")
+            {
+                string sr = paths.SysrootDir.Replace('\\', '/');
+                args.AddRange(new[]
+                {
+                    "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
+                    "-DPV_CPU_ARCH_VERSION=5", "-DPV_COMPILER=1",
+                    "-std=c++11", "-O2", "-fomit-frame-pointer", "-fno-exceptions", "-fno-rtti", "-fno-common", "-fno-PIC",
+                    "-ffunction-sections", "-fdata-sections",
+                    "-I", $"{sr}/usr/include"
+                });
+            }
+            else
+            {
+                args.AddRange(new[] { "-target", GetHostZigTarget(), "-std=c++11", "-O2", "-fno-exceptions", "-fno-rtti" });
+            }
+            args.AddRange(new[]
+            {
+                "-w",
+                "-I", Path.Combine(amrRoot, "amrnb"),
+                "-I", osclDir,
+                "-I", decSrc,
+                "-I", comInc,
+                "-I", decInc,
+                "-I", comDecInc,
+                "-I", comSrc,
+                "-c", cpp, "-o", obj
+            });
+            RunProcess(paths.ZigExe, args, paths.ProjectRoot);
+        }
+
+        var arArgs = new List<string> { "ar", "rcs", libOut };
+        arArgs.AddRange(objs);
+        RunProcess(paths.ZigExe, arArgs, paths.ProjectRoot);
+        return libOut;
+    }
+
     private static string GetHostZigTarget()
     {
         bool arm64 = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
@@ -324,7 +394,7 @@ public static class BuildPipeline
     private static string CompileAndLinkTarget(
         RepoPaths paths, string target, bool requires3D,
         string cOutDir, string workDir, string cfgHeader,
-        string runtimeLib, string? runtime3DLib, string gameDir, string slug)
+        string runtimeLib, string amrLib, string? runtime3DLib, string gameDir, string slug)
     {
         string allC = Path.Combine(cOutDir, "all.c");
         string impH = Path.Combine(paths.RuntimeDir, "core", "midp_teavm_imports.h");
@@ -345,6 +415,7 @@ public static class BuildPipeline
                 args.Add(imp3dH);
             }
             args.AddRange(new[] { allC, runtimeLib });
+            if (File.Exists(amrLib)) args.Add(amrLib);
             if (requires3D && runtime3DLib != null && File.Exists(runtime3DLib)) args.Add(runtime3DLib);
             if (OperatingSystem.IsWindows())
                 args.AddRange(new[] { "-luser32", "-lgdi32", "-lwinmm", "-lkernel32" });
@@ -384,6 +455,8 @@ public static class BuildPipeline
                 $"{sr}/usr/lib/crt1.o", $"{sr}/usr/lib/crti.o", $"{gl}/crtbegin.o",
                 allObj.Replace('\\', '/'), runtimeLib.Replace('\\', '/')
             };
+            if (File.Exists(amrLib))
+                ldArgs.Add(amrLib.Replace('\\', '/'));
             if (requires3D && runtime3DLib != null && File.Exists(runtime3DLib))
                 ldArgs.Add(runtime3DLib.Replace('\\', '/'));
             ldArgs.AddRange(new[]

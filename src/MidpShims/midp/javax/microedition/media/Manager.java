@@ -17,7 +17,7 @@ public final class Manager {
     private Manager() {}
 
     public static String[] getSupportedContentTypes(String protocol) {
-        return new String[] { "audio/x-wav", "audio/wav", "audio/midi", "audio/x-tone-seq" };
+        return new String[] { "audio/x-wav", "audio/wav", "audio/midi", "audio/amr", "audio/x-tone-seq" };
     }
 
     public static String[] getSupportedProtocols(String contentType) {
@@ -53,6 +53,7 @@ public final class Manager {
         String lo = path.toLowerCase();
         if (lo.endsWith(".mid") || lo.endsWith(".midi")) return "audio/midi";
         if (lo.endsWith(".wav")) return "audio/x-wav";
+        if (lo.endsWith(".amr")) return "audio/amr";
         return "application/octet-stream";
     }
 

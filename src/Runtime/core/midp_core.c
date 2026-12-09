@@ -463,6 +463,7 @@ bool midp_runtime_tick(void) {
     if (!midp_plat_poll_events(rotate90)) {
         g_quit_requested = true;
     }
+    midp_input_tick(midp_plat_ticks_ms());
     if (midp_overlay_consume_dirty()) {
         midp_gfx_present();
     }

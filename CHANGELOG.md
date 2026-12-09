@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.10 — 2026-12-09
+
+### `ACC_SYNCHRONIZED` Monitor Lowering, AMR-NB SFX, MIDI Audio & `keyRepeated` Jump Controls (GitHub Issue #2)
+- **Fixed `IllegalMonitorStateException` on `synchronized` methods (`toolchains/teavm/patches/SynchronizedMethodTransformer.java`, `SynchronizedMethodPlugin.java`, bundled in `teavm-spi-fix.jar`):** TeaVM 0.14.1's C backend omitted `MonitorEnter`/`MonitorExit` for methods marked with `ACC_SYNCHRONIZED`, causing `wait()`/`notify()` calls inside `synchronized` methods to throw `IllegalMonitorStateException`. Added a TeaVM C-backend plugin lowering `ACC_SYNCHRONIZED` into explicit `MonitorEnterInstruction` + return/catch-all `MonitorExitInstruction` blocks.
+- **Added `audio/amr` (AMR-NB) decoding (`src/Runtime/third_party/opencore-amr/`, `midp_audio.c`, `Manager.java`, `BuildPipeline.cs`):** integrated the Apache-2.0 `opencore-amr` `0.1.6` AMR-NB decoder (`libmidp_amr.a`) to decode `#!AMR\n` SFX assets into `8000 Hz` PCM on player creation.
+- **Fixed MIDI synthesizer loudness, harmonics & sustain (`src/Runtime/audio/midp_audio.c`):** increased polyphony (`8` → `12` voices), raised voice amplitude from `±2048` to `±6144` with a zero-DC triangle + 25%-duty pulse blend for PocketGo v1 speaker clarity, added smooth `vel == 0` release fade-out (`~25 ms`) instead of premature 30 ms hold decay (`~1.2 s` sustain), and tracked `0xC0` program changes.
+- **Added `Canvas.keyRepeated(int)` & default `X` = Jump (`UP`) binding (`src/Runtime/input/midp_input.*`, `midp_core.c`, `midp_teavm_bridge.c`, `Canvas.java`, `Displayable.java`, `MidpRuntime.java`):** bound physical **`X`** to `MIDP_KEY_UP` (`-1`, Jump/Up) alongside D-Pad Up, implemented timed `keyRepeated` ticks (`180 ms` initial, `55 ms` interval) for directional keys, and preserved held `LEFT`/`RIGHT` horizontal movement across Jump press/release transitions so hold-and-jump forward controls work smoothly without stopping.
+- **Verified on *Aladdin 2: The New Adventure* (`320×240`):** `e.c` emits full monitor enter/exit locks around all 15 `synchronized` sound methods, all 6 `.amr` game SFX and `Menu.mid` render cleanly, live PocketGo v1 runs without crashes or audio errors, and synthetic `test-suite` passes `7/7` (`host` & `miyoo`).
+
 ## v0.2.9 — 2026-12-09
 
 ### Windows 7-Zip 24.x Compatibility & Clean GUI Error Handling

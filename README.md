@@ -34,7 +34,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 - **3D & Vendor APIs:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (native ARMv5TE C++ skeletal skinning), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (zlib), `Camera`, `Fog`, keyframe animation.
   - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) native C++ track eval & skeletal skinning, vertex deduplication (`g_vcache` + bucket cache), integer `AffineTrans` trig, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
-  - **2D & Audio:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` saves), 8-voice integer MIDI synth + WAV + `playTone`.
+  - **2D & Audio:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` saves), 8-voice integer MIDI synth + WAV + AMR-NB (`opencore-amr`) + `playTone`.
 - **Portrait 240×320 games:** contrast-preserving 2×2 RGB565 downscale (`FIT`) and full-screen `ROT90` with automatic D-Pad rotation.
 
 ---
@@ -137,7 +137,7 @@ python3 scripts/setup_sdk.py --repair         # Windows: repairs 0-byte/stub ELF
 
 Custom SDK paths can be set via `JAR2POCKETGO_JAVA_HOME` (`JAVA_HOME`), `JAR2POCKETGO_ZIG`, `JAR2POCKETGO_MIYOO_TOOLCHAIN`, `JAR2POCKETGO_SYSROOT`, `JAR2POCKETGO_GCC_LIB`, and `JAR2POCKETGO_DYNAMIC_LINKER`.
 
-> TeaVM `0.14.1` and the `CoroutineTransformation` / `TypeInferer` / `SimpleFileNameProvider` SPI patches (`teavm-spi-fix.jar`) are bundled in `toolchains/teavm/`.
+> TeaVM `0.14.1` and SPI patches (`SynchronizedMethodTransformer`, `CoroutineTransformation`, `TypeInferer`, `SimpleFileNameProvider` in `teavm-spi-fix.jar`) are bundled in `toolchains/teavm/`.
 
 ---
 
@@ -171,7 +171,7 @@ Copy the generated `games/<slug>/` and `gmenu2x/sections/games/<slug>` folders o
 
 | Combo / Button | Action |
 | :--- | :--- |
-| **D-Pad / A / B / X / Y / L1 / R1 / START** | Mapped to J2ME keys via `game.cfg` (auto-rotated in `ROT90` mode) |
+| **D-Pad / A / B / X / Y / L1 / R1 / START** | Mapped to J2ME keys via `game.cfg` (defaults: `A` = Fire, `X` = Up / Jump, `START`/`B` = Softkeys, `Y` = `9`, `L1`/`R1` = `*`/`#`; D-Pad auto-rotated in `ROT90` mode) |
 | **`SELECT + <button>` (`sel_*` in `game.cfg`)** | Custom chord action (for example, [`examples/mecraft-pocketgo/`](examples/mecraft-pocketgo/)) |
 | **Short tap `SELECT`** | Open PocketGo J2ME Overlay Menu (virtual `0`–`9`, `*`, `#` Numpad, Scale mode, Debug HUD toggle, Exit) |
 | **`SELECT + L1` / `SELECT + R1`** | Cycle screen scaling mode: `FIT` → `CTR` → `ROT90` → `FULL` |

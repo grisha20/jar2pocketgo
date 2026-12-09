@@ -5,8 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern void *amrnb_dec_init(void);
+extern void amrnb_dec_decode(void *state, const uint8_t *in, int16_t *out, int bfi);
+extern void amrnb_dec_exit(void *state);
+
 #define MAX_PLAYERS    16
-#define MAX_MIDI_VOICES 8
+#define MAX_MIDI_VOICES 12
 #define MAX_MIDI_TRACKS 16
 
 /* Exact Q0.32 phase increments for MIDI notes 0..127 at 22050 Hz */
@@ -39,8 +43,10 @@ typedef struct ToneVoice {
 
 typedef struct MidiVoice {
     bool active;
+    bool released;
     uint8_t channel;
     uint8_t note;
+    uint8_t program;
     uint32_t phase;
     uint32_t step;
     int32_t env_q12;
@@ -80,6 +86,7 @@ typedef struct AudioPlayer {
     uint32_t samples_per_tick_q8;
     uint32_t tick_accum_q8;
     uint16_t num_tracks;
+    uint8_t chan_prog[16];
     MidiTrackState tracks[MAX_MIDI_TRACKS];
     MidiVoice voices[MAX_MIDI_VOICES];
 } AudioPlayer;
@@ -117,6 +124,7 @@ static uint32_t read_vlq(const uint8_t **cur, const uint8_t *end) {
 
 static void midi_reset_playback(AudioPlayer *pl) {
     memset(pl->voices, 0, sizeof(pl->voices));
+    memset(pl->chan_prog, 0, sizeof(pl->chan_prog));
     pl->us_per_quarter = 500000u; /* 120 BPM */
     uint32_t pp = pl->ppqn ? pl->ppqn : 96u;
     pl->samples_per_tick_q8 = (uint32_t)(((uint64_t)pl->us_per_quarter * MIDP_AUDIO_SAMPLE_RATE * 256ULL) /
@@ -228,32 +236,97 @@ static bool parse_wav(AudioPlayer *pl, const uint8_t *data, int32_t len) {
     return true;
 }
 
+static bool parse_amr(AudioPlayer *pl, const uint8_t *data, int32_t len) {
+    /* 3GPP AMR-NB IETF storage payload lengths by frame type (0..15) */
+    static const uint8_t k_amr_ft_sizes[16] = {
+        12, 13, 15, 17, 19, 20, 26, 31, 5, 0, 0, 0, 0, 0, 0, 0
+    };
+    if (!data || len < 7 || memcmp(data, "#!AMR\n", 6) != 0) return false;
+
+    uint32_t frames = 0;
+    int32_t pos = 6;
+    while (pos < len && frames < 15000u) {
+        uint8_t ft = (data[pos] >> 3) & 0x0Fu;
+        if (ft > 8u && ft != 15u) break;
+        int32_t flen = 1 + (int32_t)k_amr_ft_sizes[ft];
+        if (pos + flen > len) break;
+        frames++;
+        pos += flen;
+    }
+    if (frames == 0) return false;
+
+    int16_t *out = (int16_t *)calloc((size_t)frames * 160u, sizeof(int16_t));
+    if (!out) return false;
+
+    void *dec = amrnb_dec_init();
+    if (!dec) {
+        free(out);
+        return false;
+    }
+
+    pos = 6;
+    for (uint32_t f = 0; f < frames; f++) {
+        uint8_t ft = (data[pos] >> 3) & 0x0Fu;
+        int32_t flen = 1 + (int32_t)k_amr_ft_sizes[ft];
+        amrnb_dec_decode(dec, data + pos, out + f * 160u, 0);
+        pos += flen;
+    }
+    amrnb_dec_exit(dec);
+
+    pl->pcm_samples = out;
+    pl->pcm_frames = frames * 160u;
+    pl->pcm_sample_rate = 8000u;
+    pl->pcm_pos_q12 = 0;
+    pl->pcm_step_q12 = (uint32_t)((8000ULL << 12) / MIDP_AUDIO_SAMPLE_RATE);
+    if (pl->pcm_step_q12 == 0) pl->pcm_step_q12 = 1u;
+    return true;
+}
+
 static void midi_note_on(AudioPlayer *pl, uint8_t ch, uint8_t note, uint8_t vel) {
+    uint8_t n7 = note & 0x7Fu;
+    uint8_t ch4 = ch & 0x0Fu;
     if (vel == 0) {
         for (int i = 0; i < MAX_MIDI_VOICES; i++) {
-            if (pl->voices[i].active && pl->voices[i].channel == ch && pl->voices[i].note == note) {
-                pl->voices[i].active = false;
+            if (pl->voices[i].active && pl->voices[i].channel == ch4 && pl->voices[i].note == n7) {
+                pl->voices[i].released = true;
             }
         }
         return;
     }
     int slot = -1;
+    int rel_idx = -1;
+    int rel_lowest_env = 0x7FFFFFFF;
     int lowest_env = 0x7FFFFFFF;
     int lowest_idx = 0;
     for (int i = 0; i < MAX_MIDI_VOICES; i++) {
-        if (!pl->voices[i].active) { slot = i; break; }
-        if (pl->voices[i].env_q12 < lowest_env) {
-            lowest_env = pl->voices[i].env_q12;
-            lowest_idx = i;
+        if (pl->voices[i].active && pl->voices[i].channel == ch4 && pl->voices[i].note == n7) {
+            slot = i;
+            break;
+        }
+        if (!pl->voices[i].active) {
+            if (slot < 0) slot = i;
+        } else {
+            if (pl->voices[i].released && pl->voices[i].env_q12 < rel_lowest_env) {
+                rel_lowest_env = pl->voices[i].env_q12;
+                rel_idx = i;
+            }
+            if (pl->voices[i].env_q12 < lowest_env) {
+                lowest_env = pl->voices[i].env_q12;
+                lowest_idx = i;
+            }
         }
     }
-    if (slot < 0) slot = lowest_idx;
+    if (slot < 0) slot = (rel_idx >= 0) ? rel_idx : lowest_idx;
     pl->voices[slot].active = true;
-    pl->voices[slot].channel = ch;
-    pl->voices[slot].note = note & 0x7Fu;
+    pl->voices[slot].released = false;
+    pl->voices[slot].channel = ch4;
+    pl->voices[slot].note = n7;
+    pl->voices[slot].program = pl->chan_prog[ch4];
     pl->voices[slot].phase = 0;
-    pl->voices[slot].step = g_note_step_q32[note & 0x7Fu];
-    pl->voices[slot].env_q12 = ((int32_t)vel * 4096) / 127;
+    pl->voices[slot].step = g_note_step_q32[n7];
+    int32_t env = ((int32_t)vel * 4096) / 127;
+    if (env < 512) env = 512;
+    pl->voices[slot].env_q12 = env;
 }
 
 static void midi_step_tick(AudioPlayer *pl) {
@@ -298,7 +371,9 @@ static void midi_step_tick(AudioPlayer *pl) {
             } else {
                 uint8_t type = status & 0xF0u;
                 uint8_t ch = status & 0x0Fu;
-                if (type == 0xC0u || type == 0xD0u) {
+                if (type == 0xC0u) {
+                    if (tr->cur < tr->end) pl->chan_prog[ch] = (*tr->cur++) & 0x7Fu;
+                } else if (type == 0xD0u) {
                     if (tr->cur < tr->end) tr->cur++;
                 } else {
                     if (tr->cur + 2 > tr->end) { tr->ended = true; break; }
@@ -378,17 +453,28 @@ void midp_audio_mix_s16(int16_t *out_samples, int32_t sample_count) {
                         uint32_t bit = ((g_noise_lfsr >> 0) ^ (g_noise_lfsr >> 2) ^
                                         (g_noise_lfsr >> 3) ^ (g_noise_lfsr >> 5)) & 1u;
                         g_noise_lfsr = (g_noise_lfsr >> 1) | (bit << 15);
-                        wave = (g_noise_lfsr & 1u) ? 2048 : -2048;
+                        wave = (g_noise_lfsr & 1u) ? 6144 : -6144;
                     } else {
-                        /* Warm triangle/pulse integer wave */
-                        uint32_t p24 = mv->phase >> 20; /* 0..4095 */
-                        int32_t tri = (p24 < 2048u) ? ((int32_t)p24 * 2 - 2048) : (6144 - (int32_t)p24 * 2);
-                        wave = tri;
+                        /* Triangle + phase-aligned 25%-duty pulse blend (zero DC, full +/-6144 peak) */
+                        uint32_t p12 = mv->phase >> 20; /* 0..4095 */
+                        int32_t tri = (p12 < 2048u) ? ((int32_t)p12 * 6 - 6144) : (18432 - (int32_t)p12 * 6);
+                        int32_t pulse = (p12 >= 1536u && p12 < 2560u) ? 6144 : -2048;
+                        wave = ((tri + pulse) * 3) >> 2;
                     }
                     m_acc += (wave * mv->env_q12) >> 12;
                     mv->phase += mv->step;
-                    if ((i & 7) == 0 && mv->env_q12 > 8) {
-                        mv->env_q12 -= (mv->channel == 9u) ? (mv->env_q12 >> 5) + 4 : (mv->env_q12 >> 7) + 1;
+                    if (mv->channel == 9u) {
+                        if ((i & 7) == 0 && mv->env_q12 > 8) {
+                            mv->env_q12 -= (mv->env_q12 >> 5) + 6;
+                        }
+                    } else if (mv->released) {
+                        if ((i & 7) == 0 && mv->env_q12 > 8) {
+                            mv->env_q12 -= (mv->env_q12 >> 5) + 12;
+                        }
+                    } else {
+                        if ((i & 63) == 0 && mv->env_q12 > 8) {
+                            mv->env_q12 -= (mv->env_q12 >> 8) + 1;
+                        }
                     }
                     if (mv->env_q12 <= 8) mv->active = false;
                 }
@@ -455,6 +541,8 @@ int32_t midp_audio_player_create(const uint8_t *data, int32_t len, const char *m
             if (parse_wav(pl, data, len)) pl->kind = MIDP_AUDIO_WAV;
         } else if (memcmp(data, "MThd", 4) == 0) {
             if (parse_midi(pl, data, len)) pl->kind = MIDP_AUDIO_MIDI;
+        } else if (len >= 7 && memcmp(data, "#!AMR\n", 6) == 0) {
+            if (parse_amr(pl, data, len)) pl->kind = MIDP_AUDIO_WAV;
         }
     }
     if (pl->kind == MIDP_AUDIO_STUB && mime_type) {

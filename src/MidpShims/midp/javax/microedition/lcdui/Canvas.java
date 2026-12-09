@@ -111,4 +111,9 @@ public abstract class Canvas extends Displayable {
             keyReleased(keyCode);
         }
     }
+
+    @Override
+    public void internalKeyRepeated(int keyCode) {
+        keyRepeated(keyCode);
+    }
 }
