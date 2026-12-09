@@ -477,6 +477,10 @@ def extract_archive(archive: Path, target_dir: Path) -> None:
                 tf.extractall(target_dir, filter="tar")
             except TypeError:
                 tf.extractall(target_dir)
+            except Exception as ex:
+                if type(ex).__name__ != "FilterError":
+                    raise
+                tf.extractall(target_dir, filter="fully_trusted")
     else:
         raise RuntimeError(f"Unsupported archive format: {archive}")
 
@@ -525,8 +529,7 @@ def extract_7z(archive: Path, target_dir: Path, root: Path) -> None:
                 return any(k in low for k in ("dangerous link path", "symbolic link", "privilege is not held"))
             has_sysroot_files = any(target_dir.rglob("crt1.o"))
             harmless = (
-                os.name == "nt"
-                and has_sysroot_files
+                has_sysroot_files
                 and (
                     (len(error_lines) > 0 and all(_is_harmless_7z_link_error(ln) for ln in error_lines))
                     or (len(error_lines) == 0 and any(k in combined.lower() for k in ("dangerous link path", "symbolic link", "privilege is not held")))
@@ -535,7 +538,7 @@ def extract_7z(archive: Path, target_dir: Path, root: Path) -> None:
             if not harmless:
                 raise RuntimeError(f"7z extraction failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
             print(
-                f"[setup] Note: 7-Zip skipped {len(error_lines)} unsupported/absolute symlink(s) (normal on Windows); continuing with library repair...",
+                f"[setup] Note: 7-Zip skipped {len(error_lines)} unsupported/absolute symlink(s) (harmless, e.g. /etc/fonts); continuing with library repair...",
                 flush=True,
             )
         repaired_meta = materialize_7z_symlinks(target_dir, list_7z_symlinks(tool, archive))

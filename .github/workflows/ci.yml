@@ -66,6 +66,7 @@ jobs:
 
       - name: Setup Zig and default Miyoo uClibc SDK
         run: |
+          command -v 7z >/dev/null || (sudo apt-get update && sudo apt-get install -y p7zip-full)
           python3 scripts/setup_sdk.py
           python3 scripts/setup_sdk.py --check
 
@@ -105,7 +106,7 @@ jobs:
 
       - name: Setup Zig only and verify /opt/miyoo auto-detection
         run: |
-          python3 scripts/setup_sdk.py --only zig
+          python3 scripts/setup_sdk.py --zig
           python3 scripts/setup_sdk.py --check
 
       - name: Build CLI and run test-suite --target miyoo using /opt/miyoo
