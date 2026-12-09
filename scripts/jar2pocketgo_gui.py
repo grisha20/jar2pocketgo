@@ -8,6 +8,7 @@ import argparse
 import os
 import platform
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -21,6 +22,31 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import setup_sdk  # noqa: E402
+import build_game  # noqa: E402
+
+
+def _cli_python_executable() -> str:
+    """
+    On Windows, launching via pyw.exe/pythonw.exe breaks stdout inheritance for
+    nested console processes (dotnet/zig/ld.lld). Always prefer console python.exe
+    for child CLI invocations.
+    """
+    exe = Path(sys.executable)
+    if os.name == "nt" and not getattr(sys, "frozen", False):
+        if exe.name.lower() in ("pythonw.exe", "pyw.exe"):
+            sib = exe.with_name("python.exe")
+            if sib.is_file():
+                return str(sib)
+            found = shutil.which("python")
+            if found:
+                return found
+    return str(exe)
+
+
+def _worker_cmd(worker_flag: str, script_name: str, args: List[str]) -> List[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, worker_flag, *args]
+    return [_cli_python_executable(), "-u", str(SCRIPT_DIR / script_name), *args]
 
 
 class Jar2PocketGoApp(tk.Tk):
@@ -154,7 +180,7 @@ class Jar2PocketGoApp(tk.Tk):
         self.out_var = tk.StringVar(value=str(self.repo_root / "out" / "my_game"))
 
         ttk.Label(r1, text="Target:", style="Card.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
-        target_vals = ("miyoo", "host") if os.name == "nt" else ("miyoo",)
+        target_vals = ("miyoo", "host") if (os.name == "nt" or sys.platform.startswith("linux")) else ("miyoo",)
         ttk.Combobox(r1, textvariable=self.target_var, values=target_vals, state="readonly", width=10).grid(row=0, column=1, padx=(0, 14))
 
         ttk.Label(r1, text="Output folder:", style="Card.TLabel").grid(row=0, column=2, sticky="w", padx=(0, 6))
@@ -269,6 +295,8 @@ class Jar2PocketGoApp(tk.Tk):
         if st["ready_miyoo"]:
             mi = st["miyoo"]
             self.sdk_detail_var.set(f"Ready for MiyooCFW ({mi['triple']}, {mi['dynamic_linker']})  |  Zig: {Path(st['zig']['path']).name}")
+        elif st["miyoo"].get("issue"):
+            self.sdk_detail_var.set(f"Miyoo SDK issue: {st['miyoo']['issue']}")
         else:
             missing = [names[k] for k in ("dotnet", "jdk", "zig", "miyoo") if not st[k]["ok"]]
             self.sdk_detail_var.set(f"Missing: {', '.join(missing)}. Click 'Setup / Download SDK' to install automatically.")
@@ -328,11 +356,13 @@ class Jar2PocketGoApp(tk.Tk):
             collected: List[str] = []
             rc = -1
             try:
+                proc_env = dict(env or setup_sdk.build_env(self.repo_root))
+                proc_env["PYTHONUNBUFFERED"] = "1"
                 creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(self.repo_root),
-                    env=env or setup_sdk.build_env(self.repo_root),
+                    env=proc_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -382,7 +412,7 @@ class Jar2PocketGoApp(tk.Tk):
                 pass
 
     def on_setup_sdk(self) -> None:
-        cmd = [sys.executable, str(SCRIPT_DIR / "setup_sdk.py")]
+        cmd = _worker_cmd("--worker-setup", "setup_sdk.py", [])
         self._run_subprocess_async(
             cmd,
             "Downloading SDKs...",
@@ -433,9 +463,7 @@ class Jar2PocketGoApp(tk.Tk):
             self._autofill_output()
             out_dir = self.out_var.get().strip()
 
-        cmd = [
-            sys.executable,
-            str(SCRIPT_DIR / "build_game.py"),
+        cmd_args = [
             jar,
             "--target",
             self.target_var.get(),
@@ -450,18 +478,20 @@ class Jar2PocketGoApp(tk.Tk):
         ]
         jad = self.jad_var.get().strip()
         if jad and Path(jad).is_file():
-            cmd.extend(["--jad", jad])
+            cmd_args.extend(["--jad", jad])
         scr = self.screen_var.get().strip()
         if scr:
-            cmd.extend(["--screen", scr])
+            cmd_args.extend(["--screen", scr])
         if not self.audio_var.get():
-            cmd.append("--no-audio")
+            cmd_args.append("--no-audio")
         if not self.midi_var.get():
-            cmd.append("--no-midi")
+            cmd_args.append("--no-midi")
         if self.hud_var.get():
-            cmd.append("--debug-hud")
+            cmd_args.append("--debug-hud")
         if not self.autosetup_var.get():
-            cmd.append("--no-setup")
+            cmd_args.append("--no-setup")
+
+        cmd = _worker_cmd("--worker-build", "build_game.py", cmd_args)
 
         def after_build(rc: int, _out: str) -> None:
             if rc == 0:
@@ -473,6 +503,13 @@ class Jar2PocketGoApp(tk.Tk):
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--worker-setup"]:
+        sys.argv = [sys.argv[0], *sys.argv[2:]]
+        return setup_sdk.main()
+    if sys.argv[1:2] == ["--worker-build"]:
+        sys.argv = [sys.argv[0], *sys.argv[2:]]
+        return build_game.main()
+
     parser = argparse.ArgumentParser(description="jar2pocketgo tkinter GUI")
     parser.add_argument("jar", nargs="?", default=None, help="Optional initial .jar path")
     args = parser.parse_args()

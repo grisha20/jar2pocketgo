@@ -2,7 +2,7 @@
 
 [English](README.md) | **Русский**
 
-AOT-компилятор (Ahead-of-Time), который переводит J2ME-игры (`.jar` / `.jad`) в автономные нативные ARMv5TE ELF-бинарники для портативных консолей на базе **Allwinner F1C100s** под управлением **MiyooCFW 2.0.0-beta** (32 МБ RAM, экран 320×240 RGB565, без FPU и GPU), а также в обычные `.exe` под Windows x86_64 (`--target host`) для быстрой отладки.
+AOT-компилятор (Ahead-of-Time), который переводит J2ME-игры (`.jar` / `.jad`) в автономные нативные ARMv5TE ELF-бинарники для портативных консолей на базе **Allwinner F1C100s** под управлением **MiyooCFW 2.0.0-beta** (32 МБ RAM, экран 320×240 RGB565, без FPU и GPU), а также в десктопные бинарники для Windows и Linux (`--target host`) для быстрой отладки.
 
 ## Поддерживаемые устройства
 
@@ -24,7 +24,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
         ▼
   TeaVM 0.14.1 AOT (классы игры + MidpShims -> код на C99)
         │
-        ├──► --target host  ──► zig cc (x86_64-windows) + Win32 GDI/DIB + WaveOut -> <game>.exe
+        ├──► --target host  ──► zig cc (Win32 GDI/WaveOut на Windows; dlopen SDL2 на Linux) -> <game>[.exe]
         └──► --target miyoo ──► zig cc (Thumb-1 all.c + ARMv5TE -marm рантайм, arm926ej_s) + SDL 1.2 -> <game>.elf
 ```
 
@@ -121,17 +121,18 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 Нужен **Python 3.8+**. Недостающие SDK (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, тулчейн `MiyooCFW`) подхватываются из системы (`PATH`, `/opt/miyoo`, `.sdk/`) или автоматически скачиваются в `.sdk/` при первом запуске:
 
-- **GUI (`tkinter`, без `pip`):** `jar2pocketgo-gui.bat` (Windows) или `./jar2pocketgo-gui.sh` (Linux/macOS).
+- **GUI (`tkinter`, без `pip`):** `jar2pocketgo-gui.bat` (Windows), `./jar2pocketgo-gui.sh` (Linux/macOS) или готовый standalone-бинарник PyInstaller из GitHub Releases (локальная сборка: `py scripts/build_gui_release.py`).
 - **Сборка в один клик:** перетащите `.jar` на `jar2pocketgo.bat` или выполните:
 ```bash
 # Windows:  .\jar2pocketgo.bat path\to\game.jar
 # Linux/macOS:
 ./jar2pocketgo.sh path/to/game.jar
 ```
-- **Проверка / установка SDK:**
+- **Проверка / установка SDK / ремонт симлинков Windows:**
 ```bash
 python3 scripts/setup_sdk.py --check          # или: dotnet run --project src/Cli -- doctor
-python3 scripts/setup_sdk.py                  # скачает недостающее в .sdk/ (для musl: --miyoo-libc musl)
+python3 scripts/setup_sdk.py                  # скачает недостающее в .sdk/ (по умолчанию uclibc; musl v2.0.0 содержит только static-библиотеки)
+python3 scripts/setup_sdk.py --repair         # Windows: починит 0-байтовые симлинки без прав админа
 ```
 
 Свои пути можно задать переменными `JAR2POCKETGO_JAVA_HOME` (`JAVA_HOME`), `JAR2POCKETGO_ZIG`, `JAR2POCKETGO_MIYOO_TOOLCHAIN`, `JAR2POCKETGO_SYSROOT`, `JAR2POCKETGO_GCC_LIB`, `JAR2POCKETGO_DYNAMIC_LINKER`.
@@ -151,7 +152,7 @@ dotnet run --project src/Cli -- doctor
 # 1. Инспекция .jar (класс запуска, разрешение экрана, API, quirks)
 dotnet run --project src/Cli -- inspect path/to/game.jar
 
-# 2. Сборка под Windows (отладка; только Windows)
+# 2. Сборка под ПК (отладка на Windows и Linux; для окна на Linux нужен libsdl2-2.0-0, headless работает без него)
 dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_host --target host --debug-hud
 
 # 3. Сборка под PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF; Windows, Linux и macOS)

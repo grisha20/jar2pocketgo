@@ -77,10 +77,11 @@ public static class Program
             Console.WriteLine($"  {tag} {item.Name,-16} {item.Detail}");
         }
         bool miyooReady = items.Where(i => i.RequiredForMiyoo).All(i => i.Ok);
-        bool hostReady = OperatingSystem.IsWindows() && items.Where(i => i.RequiredForHost).All(i => i.Ok);
+        bool hostSupported = OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
+        bool hostReady = hostSupported && items.Where(i => i.RequiredForHost).All(i => i.Ok);
         Console.WriteLine();
         Console.WriteLine($"Ready for --target miyoo: {(miyooReady ? "YES" : "NO")}");
-        Console.WriteLine($"Ready for --target host:  {(hostReady ? "YES" : (OperatingSystem.IsWindows() ? "NO" : "Windows only"))}");
+        Console.WriteLine($"Ready for --target host:  {(hostReady ? "YES" : (hostSupported ? "NO" : "Windows/Linux only"))}");
         if (!miyooReady)
         {
             string hint = OperatingSystem.IsWindows() ? "py scripts/setup_sdk.py" : "python3 scripts/setup_sdk.py";

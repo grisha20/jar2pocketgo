@@ -85,6 +85,14 @@ public sealed class RepoPaths
 
     public List<EnvCheckItem> CheckEnvironment()
     {
+        bool sysrootValid = HasValidSysroot(SysrootDir);
+        string? sysrootIssue = !string.IsNullOrEmpty(SysrootDir) && Directory.Exists(SysrootDir)
+            ? DiagnoseSysrootIssue(SysrootDir)
+            : null;
+        string sysrootDetail = string.IsNullOrEmpty(SysrootDir)
+            ? "(not found)"
+            : (sysrootIssue != null ? $"{SysrootDir} ({sysrootIssue})" : SysrootDir);
+
         var items = new List<EnvCheckItem>
         {
             new("JDK (java)", IsExecutableAvailable(JavaExe), JavaExe, true, true),
@@ -92,7 +100,7 @@ public sealed class RepoPaths
             new("JDK (jar)", IsExecutableAvailable(JarExe), JarExe, true, true),
             new("Zig 0.13", IsExecutableAvailable(ZigExe), ZigExe, true, true),
             new("TeaVM 0.14.1", File.Exists(TeavmCliJar) && File.Exists(TeavmSpiFixJar), TeavmCliJar, true, true),
-            new("Miyoo Sysroot", HasValidSysroot(SysrootDir), string.IsNullOrEmpty(SysrootDir) ? "(not found)" : SysrootDir, true, false),
+            new("Miyoo Sysroot", sysrootValid && sysrootIssue == null, sysrootDetail, true, false),
             new("Miyoo GCC Lib", HasValidGccLib(GccLibDir), string.IsNullOrEmpty(GccLibDir) ? "(not found)" : GccLibDir, true, false),
             new("Miyoo DynLinker", !string.IsNullOrEmpty(DynamicLinker), DynamicLinker, true, false),
         };
@@ -101,10 +109,10 @@ public sealed class RepoPaths
 
     public void ValidateForTarget(string target)
     {
-        if (target == "host" && !OperatingSystem.IsWindows())
+        if (target == "host" && !OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
         {
             throw new InvalidOperationException(
-                "--target host currently uses the Windows Win32 backend. On Linux/macOS, build with --target miyoo.");
+                "--target host is supported on Windows and Linux. On macOS, build with --target miyoo.");
         }
 
         var missing = CheckEnvironment()
@@ -118,8 +126,8 @@ public sealed class RepoPaths
                 : "python3 scripts/setup_sdk.py";
             string details = string.Join(Environment.NewLine, missing.Select(m => $"  - {m.Name}: {m.Detail}"));
             throw new InvalidOperationException(
-                $"Missing required SDK component(s) for --target {target}:{Environment.NewLine}{details}{Environment.NewLine}" +
-                $"Run `{setupHint}` to auto-download SDKs, or set JAR2POCKETGO_ZIG / JAR2POCKETGO_MIYOO_TOOLCHAIN / JAVA_HOME.");
+                $"Missing or broken SDK component(s) for --target {target}:{Environment.NewLine}{details}{Environment.NewLine}" +
+                $"Run `{setupHint}` (or `{setupHint} --repair` for Windows symlinks), or set JAR2POCKETGO_ZIG / JAR2POCKETGO_MIYOO_TOOLCHAIN / JAVA_HOME.");
         }
     }
 
@@ -331,6 +339,59 @@ public sealed class RepoPaths
         Directory.Exists(Path.Combine(sysroot, "usr", "include")) &&
         File.Exists(Path.Combine(sysroot, "usr", "lib", "crt1.o"));
 
+    private static bool IsValidElfFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            using var fs = File.OpenRead(path);
+            if (fs.Length <= 240) return false;
+            Span<byte> hdr = stackalloc byte[4];
+            return fs.Read(hdr) == 4 && hdr[0] == 0x7F && hdr[1] == (byte)'E' && hdr[2] == (byte)'L' && hdr[3] == (byte)'F';
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? DiagnoseSysrootIssue(string sysroot)
+    {
+        if (!HasValidSysroot(sysroot)) return null;
+        string libDir = Path.Combine(sysroot, "lib");
+        string usrLib = Path.Combine(sysroot, "usr", "lib");
+        bool isMusl = sysroot.Contains("musl", StringComparison.OrdinalIgnoreCase);
+
+        bool hasMuslSo = Directory.Exists(libDir) &&
+            Directory.GetFiles(libDir, "ld-musl-arm*.so*").Any(IsValidElfFile);
+        bool hasSdlSo = IsValidElfFile(Path.Combine(usrLib, "libSDL.so"));
+        bool hasVersionedSdl = Directory.Exists(usrLib) &&
+            Directory.GetFiles(usrLib, "libSDL-1.2.so.*").Any(IsValidElfFile);
+
+        if (isMusl && !hasMuslSo && !hasSdlSo &&
+            (File.Exists(Path.Combine(usrLib, "libSDL.a")) || File.Exists(Path.Combine(usrLib, "libc.a"))))
+        {
+            return "static-only musl toolchain lacks shared .so libs; use default uclibc or dynamic buildroot musl";
+        }
+
+        if (File.Exists(Path.Combine(usrLib, "libc.so")))
+        {
+            bool hasLibcSo1 = IsValidElfFile(Path.Combine(libDir, "libc.so.1")) ||
+                              IsValidElfFile(Path.Combine(libDir, "libc.so.0"));
+            if (!hasLibcSo1)
+            {
+                return "broken Windows symlink: lib/libc.so.1 is 0 bytes or missing; run `py scripts/setup_sdk.py --repair`";
+            }
+        }
+
+        if (hasVersionedSdl && !hasSdlSo)
+        {
+            return "broken Windows symlink: usr/lib/libSDL.so is 0 bytes or missing; run `py scripts/setup_sdk.py --repair`";
+        }
+
+        return null;
+    }
+
     private static bool HasValidGccLib(string gccLib) =>
         !string.IsNullOrWhiteSpace(gccLib) &&
         File.Exists(Path.Combine(gccLib, "crtbegin.o")) &&
@@ -341,11 +402,12 @@ public sealed class RepoPaths
         string libDir = Path.Combine(sysroot, "lib");
         if (Directory.Exists(libDir))
         {
-            if (File.Exists(Path.Combine(libDir, "ld-uClibc.so.0")) ||
-                Directory.GetFiles(libDir, "ld-uClibc*.so*").Length > 0)
+            if (IsValidElfFile(Path.Combine(libDir, "ld-uClibc.so.0")) ||
+                Directory.GetFiles(libDir, "ld-uClibc*.so*").Any(IsValidElfFile) ||
+                File.Exists(Path.Combine(sysroot, "usr", "lib", "libc.so")))
                 return "/lib/ld-uClibc.so.0";
-            if (File.Exists(Path.Combine(libDir, "ld-musl-arm.so.1")) ||
-                Directory.GetFiles(libDir, "ld-musl-arm*.so*").Length > 0)
+            if (IsValidElfFile(Path.Combine(libDir, "ld-musl-arm.so.1")) ||
+                Directory.GetFiles(libDir, "ld-musl-arm*.so*").Any(IsValidElfFile))
                 return "/lib/ld-musl-arm.so.1";
         }
         return "/lib/ld-uClibc.so.0";

@@ -94,8 +94,32 @@ def main() -> int:
         *norm_extra,
     ]
     print(f"[build_game] Building {jar_path.name} for --target {args.target}...", flush=True)
-    res = subprocess.run(cmd, cwd=str(root), env=env)
-    return res.returncode
+    # Explicitly pipe and flush stdout/stderr so logs are preserved even under pythonw / frozen GUI parents.
+    creationflags = 0x08000000 if os.name == "nt" and getattr(sys.stdout, "fileno", None) is None else 0
+    try:
+        has_console = sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+    except Exception:
+        has_console = False
+    if os.name == "nt" and not has_console:
+        creationflags = 0x08000000  # CREATE_NO_WINDOW
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(root),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=creationflags,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    return proc.wait()
 
 
 if __name__ == "__main__":

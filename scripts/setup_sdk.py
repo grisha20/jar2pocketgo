@@ -26,6 +26,18 @@ import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from sdk_symlinks import (  # noqa: E402
+    diagnose_miyoo_sysroot,
+    fix_windows_symlinks,
+    is_elf_file,
+    list_7z_symlinks,
+    materialize_7z_symlinks,
+)
+
 ZIG_VERSION = "0.13.0"
 MIYOO_UCLIBC_URL = "https://github.com/NxHope/miyoo_dev/releases/download/v1.3.3/toolchain.7z"
 MIYOO_MUSL_URL = (
@@ -39,6 +51,21 @@ USER_AGENT = "jar2pocketgo-setup/0.2"
 
 
 def repo_root() -> Path:
+    if getattr(sys, "frozen", False):
+        starts = [Path(sys.executable).resolve().parent, Path.cwd().resolve()]
+    else:
+        starts = [Path(__file__).resolve().parent, Path.cwd().resolve()]
+    for base in starts:
+        cur = base
+        while True:
+            if (cur / "toolchains" / "profiles.json").is_file():
+                return cur
+            sub = cur / "jar2pocketgo"
+            if (sub / "toolchains" / "profiles.json").is_file():
+                return sub
+            if cur.parent == cur:
+                break
+            cur = cur.parent
     return Path(__file__).resolve().parent.parent
 
 
@@ -221,12 +248,14 @@ def _probe_miyoo_root(cand_root: Path) -> Optional[Dict[str, str]]:
         if not gcc_lib:
             continue
 
+        dyn_ok, issue_msg, static_only = diagnose_miyoo_sysroot(sysroot, triple)
+
         lib_dir = sysroot / "lib"
         dyn_linker = "/lib/ld-uClibc.so.0"
         if lib_dir.is_dir():
-            if any(lib_dir.glob("ld-uClibc*.so*")):
+            if any(is_elf_file(p) for p in lib_dir.glob("ld-uClibc*.so*")) or (sysroot / "usr" / "lib" / "libc.so").is_file():
                 dyn_linker = "/lib/ld-uClibc.so.0"
-            elif any(lib_dir.glob("ld-musl-arm*.so*")):
+            elif any(is_elf_file(p) for p in lib_dir.glob("ld-musl-arm*.so*")):
                 dyn_linker = "/lib/ld-musl-arm.so.1"
 
         return {
@@ -235,6 +264,9 @@ def _probe_miyoo_root(cand_root: Path) -> Optional[Dict[str, str]]:
             "sysroot": str(sysroot.resolve()),
             "gcc_lib": str(gcc_lib.resolve()),
             "dynamic_linker": dyn_linker,
+            "ok": dyn_ok,
+            "issue": issue_msg,
+            "static_only": static_only,
         }
     return None
 
@@ -291,12 +323,14 @@ def detect_status(root: Optional[Path] = None) -> Dict[str, object]:
         "jdk": {"ok": jdk_home is not None, "path": jdk_home or "", "source": jdk_src},
         "zig": {"ok": zig_exe is not None, "path": zig_exe or "", "source": zig_src},
         "miyoo": {
-            "ok": miyoo_info is not None,
+            "ok": bool(miyoo_info and miyoo_info.get("ok", True)),
             "path": miyoo_info["root"] if miyoo_info else "",
             "sysroot": miyoo_info["sysroot"] if miyoo_info else "",
             "gcc_lib": miyoo_info["gcc_lib"] if miyoo_info else "",
             "triple": miyoo_info["triple"] if miyoo_info else "",
             "dynamic_linker": miyoo_info["dynamic_linker"] if miyoo_info else "",
+            "issue": miyoo_info.get("issue", "") if miyoo_info else "",
+            "static_only": bool(miyoo_info.get("static_only", False)) if miyoo_info else False,
             "source": miyoo_src,
         },
         "teavm": {"ok": teavm_ok, "path": str(root / "toolchains" / "teavm")},
@@ -309,7 +343,7 @@ def detect_status(root: Optional[Path] = None) -> Dict[str, object]:
         and status["teavm"]["ok"]
     )
     status["ready_host"] = bool(
-        os_key == "windows"
+        os_key in ("windows", "linux")
         and status["dotnet"]["ok"]
         and status["jdk"]["ok"]
         and status["zig"]["ok"]
@@ -426,9 +460,20 @@ def extract_7z(archive: Path, target_dir: Path, root: Path) -> None:
 
     if tool:
         print(f"[setup] Extracting {archive.name} with {Path(tool).name} -> {target_dir}", flush=True)
-        res = subprocess.run([tool, "x", "-y", f"-o{target_dir}", str(archive)], capture_output=True, text=True)
+        res = subprocess.run([tool, "x", "-y", f"-o{target_dir}", str(archive)], capture_output=True, text=True, errors="replace")
+        combined = f"{res.stdout}\n{res.stderr}"
         if res.returncode != 0:
-            raise RuntimeError(f"7z extraction failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
+            sym_warn = "symbolic link" in combined.lower() or "privilege is not held" in combined.lower()
+            has_sysroot_files = any(target_dir.rglob("crt1.o"))
+            if not (os.name == "nt" and sym_warn and has_sysroot_files):
+                raise RuntimeError(f"7z extraction failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
+            print(
+                "[setup] Note: 7-Zip reported Windows symlink privilege warnings; repairing library files from archive metadata...",
+                flush=True,
+            )
+        repaired_meta = materialize_7z_symlinks(target_dir, list_7z_symlinks(tool, archive))
+        if repaired_meta > 0:
+            print(f"[setup] Materialized {repaired_meta} symlink(s) from archive metadata.", flush=True)
         return
 
     # Fallback: try bsdtar on Linux/macOS if libarchive supports 7z
@@ -443,58 +488,6 @@ def extract_7z(archive: Path, target_dir: Path, root: Path) -> None:
         "(Ubuntu/Debian: `sudo apt install p7zip-full`, macOS: `brew install p7zip`), "
         "or re-run with `--miyoo-libc musl` (standard .tar.gz)."
     )
-
-
-def fix_windows_symlinks(miyoo_root: Path) -> int:
-    """
-    On Windows without Developer Mode / admin privileges, extracting Linux tar/7z
-    archives turns ELF library symlinks (e.g. libSDL.so -> libSDL-1.2.so.0.11.4)
-    into tiny plain-text stub files containing the target filename.
-    Replace those stubs with real copies so zig ld.lld links cleanly.
-    """
-    if os.name != "nt":
-        return 0
-    replaced_total = 0
-    for _pass in range(4):
-        replaced_this_pass = 0
-        for dirpath, _, filenames in os.walk(miyoo_root):
-            d = Path(dirpath)
-            if d.name not in ("lib", "lib32") and "gcc" not in d.parts:
-                continue
-            for fn in filenames:
-                if ".so" not in fn and not fn.endswith(".a") and not fn.endswith(".o"):
-                    continue
-                fp = d / fn
-                if fp.is_symlink():
-                    continue
-                try:
-                    sz = fp.stat().st_size
-                except OSError:
-                    continue
-                if sz == 0 or sz > 240:
-                    continue
-                try:
-                    raw = fp.read_bytes()
-                except OSError:
-                    continue
-                if raw.startswith(b"\x7fELF") or raw.startswith(b"!<arch>\n"):
-                    continue
-                try:
-                    txt = raw.decode("ascii").strip()
-                except UnicodeDecodeError:
-                    continue
-                if not txt or "\n" in txt or "/*" in txt or "GROUP" in txt or "INPUT" in txt or "OUTPUT_FORMAT" in txt:
-                    continue
-                target = (d / txt).resolve()
-                if target.is_file() and target != fp.resolve() and target.stat().st_size > 240:
-                    shutil.copy2(target, fp)
-                    replaced_this_pass += 1
-        replaced_total += replaced_this_pass
-        if replaced_this_pass == 0:
-            break
-    if replaced_total > 0:
-        print(f"[setup] Repaired {replaced_total} Windows library symlink stub(s) in {miyoo_root}", flush=True)
-    return replaced_total
 
 
 def install_zig(root: Path, dry_run: bool = False) -> None:
@@ -516,6 +509,11 @@ def install_miyoo(root: Path, libc: str = "uclibc", dry_run: bool = False) -> No
     if libc == "musl":
         url = MIYOO_MUSL_URL
         cache = sdk_dir(root) / "cache" / "miyoo-toolchain-v2.0.0-musl.tar.gz"
+        print(
+            "[setup] WARNING: MiyooCFW/toolchain v2.0.0 musl archive ships static-only libs (.a without shared .so), "
+            "which is incompatible with dynamic linking. Default `uclibc` or a dynamic buildroot/Docker musl sysroot is recommended.",
+            flush=True,
+        )
         if dry_run:
             print(f"[dry-run] Would download MiyooCFW musl toolchain from {url} -> {dst}", flush=True)
             return
@@ -607,7 +605,10 @@ def print_status(st: Dict[str, object]) -> None:
     row("Java JDK", st["jdk"])
     row(f"Zig {ZIG_VERSION}", st["zig"])
     mi = st["miyoo"]
-    row("Miyoo SDK", mi, f" [{mi['triple']}, {mi['dynamic_linker']}]" if mi["ok"] else "")
+    mi_extra = f" [{mi['triple']}, {mi['dynamic_linker']}]" if mi["triple"] else ""
+    row("Miyoo SDK", mi, mi_extra)
+    if mi.get("issue"):
+        print(f"    [!] {mi['issue']}")
     row("TeaVM 0.14", st["teavm"])
     print()
     print(f"  Ready for --target miyoo: {'YES' if st['ready_miyoo'] else 'NO'}")
@@ -623,6 +624,10 @@ def ensure_sdk(
     components: Optional[List[str]] = None,
 ) -> Dict[str, object]:
     root = root or repo_root()
+    local_miyoo = sdk_dir(root) / "miyoo"
+    if os.name == "nt" and not dry_run and local_miyoo.is_dir():
+        fix_windows_symlinks(local_miyoo)
+
     st = detect_status(root)
 
     want = set(components) if components else {"dotnet", "jdk", "zig", "miyoo"}
@@ -636,7 +641,10 @@ def ensure_sdk(
     if "zig" in want and (force_local or not st["zig"]["ok"]):
         install_zig(root, dry_run=dry_run)
     if "miyoo" in want and (force_local or not st["miyoo"]["ok"]):
-        install_miyoo(root, libc=miyoo_libc, dry_run=dry_run)
+        if not force_local and st["miyoo"].get("static_only") and miyoo_libc == "musl":
+            print(f"[ERROR] {st['miyoo']['issue']}", file=sys.stderr)
+        else:
+            install_miyoo(root, libc=miyoo_libc, dry_run=dry_run)
 
     return detect_status(root)
 
@@ -646,6 +654,7 @@ def main() -> int:
         description="Auto-detect and download SDK dependencies for jar2pocketgo (.NET 9, JDK 21, Zig 0.13, MiyooCFW)."
     )
     parser.add_argument("--check", action="store_true", help="Only check current SDK status and exit.")
+    parser.add_argument("--repair", action="store_true", help="Repair Windows symlink stubs/0-byte files in local Miyoo SDK.")
     parser.add_argument("--json", action="store_true", help="Print status as JSON (implies --check when used alone).")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be downloaded without downloading.")
     parser.add_argument("--force-local", action="store_true", help="Download into .sdk/ even if system/workspace tools exist.")
@@ -658,6 +667,14 @@ def main() -> int:
 
     root = repo_root()
     selected = [k for k in ("dotnet", "jdk", "zig", "miyoo") if getattr(args, k)]
+
+    if args.repair:
+        for cand in (sdk_dir(root) / "miyoo", root.parent / "toolchain" / "miyoo"):
+            if cand.is_dir():
+                fix_windows_symlinks(cand)
+        st = detect_status(root)
+        print_status(st)
+        return 0 if st["ready_miyoo"] else 1
 
     if args.check or (args.json and not selected and not args.force_local and not args.dry_run):
         st = detect_status(root)

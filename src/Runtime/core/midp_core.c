@@ -14,7 +14,9 @@
 #include <windows.h>
 #else
 #include <signal.h>
+#if defined(__arm__)
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -52,6 +54,7 @@ static void crash_signal_handler(int sig, siginfo_t *info, void *uctx) {
         write_str(fd, " addr=");
         write_hex32(fd, (uint32_t)(uintptr_t)info->si_addr);
     }
+#if defined(__arm__)
     if (uctx) {
         const ucontext_t *uc = (const ucontext_t *)uctx;
         write_str(fd, " pc=");
@@ -61,6 +64,9 @@ static void crash_signal_handler(int sig, siginfo_t *info, void *uctx) {
         write_str(fd, " sp=");
         write_hex32(fd, (uint32_t)uc->uc_mcontext.arm_sp);
     }
+#else
+    (void)uctx;
+#endif
     write_str(fd, "\n");
     fsync(fd);
     _exit(128 + sig);

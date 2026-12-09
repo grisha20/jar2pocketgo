@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Jar2PocketGo.Codegen;
 using Jar2PocketGo.Config;
@@ -214,7 +215,10 @@ public static class BuildPipeline
         {
             cFiles.AddRange(Directory.GetFiles(Path.Combine(paths.RuntimeDir, sub), "*.c"));
         }
-        cFiles.Add(Path.Combine(paths.RuntimeDir, "platform", target == "miyoo" ? "platform_miyoo.c" : "platform_host.c"));
+        string platFile = target == "miyoo"
+            ? "platform_miyoo.c"
+            : (OperatingSystem.IsWindows() ? "platform_host.c" : "platform_host_linux.c");
+        cFiles.Add(Path.Combine(paths.RuntimeDir, "platform", platFile));
 
         if (!NeedsRebuild(libOut, cFiles.Concat(headers))) return libOut;
 
@@ -268,7 +272,7 @@ public static class BuildPipeline
             }
             else
             {
-                args.AddRange(new[] { "-target", "x86_64-windows", "-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti" });
+                args.AddRange(new[] { "-target", GetHostZigTarget(), "-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti" });
             }
             args.AddRange(new[] { "-Wall", "-Wextra", "-Werror", "-I", paths.RuntimeDir, "-c", cpp, "-o", obj });
             RunProcess(paths.ZigExe, args, paths.ProjectRoot);
@@ -278,6 +282,14 @@ public static class BuildPipeline
         arArgs.AddRange(objs);
         RunProcess(paths.ZigExe, arArgs, paths.ProjectRoot);
         return libOut;
+    }
+
+    private static string GetHostZigTarget()
+    {
+        bool arm64 = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+        if (OperatingSystem.IsWindows())
+            return arm64 ? "aarch64-windows" : "x86_64-windows";
+        return arm64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu";
     }
 
     private static List<string> BuildCFlags(RepoPaths paths, string target, bool isImageFile)
@@ -301,7 +313,7 @@ public static class BuildPipeline
         {
             args.AddRange(new[]
             {
-                "-target", "x86_64-windows", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-target", GetHostZigTarget(), "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
                 "-D_POSIX_C_SOURCE=200809L"
             });
         }
@@ -320,10 +332,10 @@ public static class BuildPipeline
 
         if (target == "host")
         {
-            string outExe = Path.Combine(gameDir, $"{slug}.exe");
+            string outExe = Path.Combine(gameDir, OperatingSystem.IsWindows() ? $"{slug}.exe" : slug);
             var args = new List<string>
             {
-                "cc", "-target", "x86_64-windows", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fno-lto",
+                "cc", "-target", GetHostZigTarget(), "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fno-lto",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers",
                 "-include", impH, "-include", cfgHeader
             };
@@ -334,7 +346,11 @@ public static class BuildPipeline
             }
             args.AddRange(new[] { allC, runtimeLib });
             if (requires3D && runtime3DLib != null && File.Exists(runtime3DLib)) args.Add(runtime3DLib);
-            args.AddRange(new[] { "-luser32", "-lgdi32", "-lwinmm", "-lkernel32", "-o", outExe });
+            if (OperatingSystem.IsWindows())
+                args.AddRange(new[] { "-luser32", "-lgdi32", "-lwinmm", "-lkernel32" });
+            else
+                args.AddRange(new[] { "-ldl", "-lpthread", "-lm" });
+            args.AddRange(new[] { "-o", outExe });
             RunProcess(paths.ZigExe, args, paths.ProjectRoot);
             return outExe;
         }

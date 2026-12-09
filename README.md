@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-Ahead-of-time (AOT) compiler that converts J2ME MIDlet games (`.jar` / `.jad`) into standalone native ARMv5TE ELF binaries for **Allwinner F1C100s** handhelds running **MiyooCFW 2.0.0-beta** (32 MB RAM, 320×240 RGB565, no FPU, no GPU), as well as standalone Windows x86_64 executables (`--target host`) for debugging.
+Ahead-of-time (AOT) compiler that converts J2ME MIDlet games (`.jar` / `.jad`) into standalone native ARMv5TE ELF binaries for **Allwinner F1C100s** handhelds running **MiyooCFW 2.0.0-beta** (32 MB RAM, 320×240 RGB565, no FPU, no GPU), as well as standalone desktop executables (`--target host` on Windows x86_64/arm64 and Linux x86_64/arm64) for debugging.
 
 ## Supported Hardware
 
@@ -24,7 +24,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
         ▼
   TeaVM 0.14.1 AOT (merges game classes + MidpShims -> C99 sources)
         │
-        ├──► --target host  ──► zig cc (x86_64-windows) + Win32 GDI/DIB + WaveOut -> <game>.exe
+        ├──► --target host  ──► zig cc (Win32 GDI/WaveOut on Windows; dlopen SDL2 on Linux) -> <game>[.exe]
         └──► --target miyoo ──► zig cc (Thumb-1 all.c + ARMv5TE -marm runtime, arm926ej_s) + SDL 1.2 -> <game>.elf
 ```
 
@@ -121,17 +121,18 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 Requires **Python 3.8+**. Missing SDKs (`.NET 9`, `Temurin JDK 21`, `Zig 0.13.0`, `MiyooCFW` toolchain) are auto-detected (`PATH`, `/opt/miyoo`, `.sdk/`) or downloaded into `.sdk/` on first run:
 
-- **GUI (`tkinter`, stdlib only):** run `jar2pocketgo-gui.bat` (Windows) or `./jar2pocketgo-gui.sh` (Linux/macOS).
+- **GUI (`tkinter`, stdlib only):** run `jar2pocketgo-gui.bat` (Windows) or `./jar2pocketgo-gui.sh` (Linux/macOS), or grab a standalone PyInstaller GUI binary from GitHub Releases (or build locally with `py scripts/build_gui_release.py`).
 - **One-click CLI:** drag-and-drop a `.jar` onto `jar2pocketgo.bat`, or run:
 ```bash
 # Windows:  .\jar2pocketgo.bat path\to\game.jar
 # Linux/macOS:
 ./jar2pocketgo.sh path/to/game.jar
 ```
-- **SDK check / pre-download:**
+- **SDK check / pre-download / Windows symlink repair:**
 ```bash
 python3 scripts/setup_sdk.py --check          # or: dotnet run --project src/Cli -- doctor
-python3 scripts/setup_sdk.py                  # downloads missing SDKs into .sdk/ (add --miyoo-libc musl for musl)
+python3 scripts/setup_sdk.py                  # downloads missing SDKs into .sdk/ (default: uclibc; MiyooCFW v2.0.0 musl archive is static-only)
+python3 scripts/setup_sdk.py --repair         # Windows: repairs 0-byte/stub ELF symlinks without Admin/DevMode
 ```
 
 Custom SDK paths can be set via `JAR2POCKETGO_JAVA_HOME` (`JAVA_HOME`), `JAR2POCKETGO_ZIG`, `JAR2POCKETGO_MIYOO_TOOLCHAIN`, `JAR2POCKETGO_SYSROOT`, `JAR2POCKETGO_GCC_LIB`, and `JAR2POCKETGO_DYNAMIC_LINKER`.
@@ -151,7 +152,7 @@ dotnet run --project src/Cli -- doctor
 # 1. Inspect a .jar (detects MIDlet class, screen size, required APIs, quirks)
 dotnet run --project src/Cli -- inspect path/to/game.jar
 
-# 2. Build for Windows (testing & debugging; Windows only)
+# 2. Build for desktop host (testing & debugging on Windows or Linux; Linux GUI needs runtime libsdl2-2.0-0, headless needs none)
 dotnet run --project src/Cli -- build path/to/game.jar -o build/my_game_host --target host --debug-hud
 
 # 3. Build for PocketGo v1 / MiyooCFW 2.0.0-beta (ARMv5TE ELF; works on Windows, Linux & macOS)
