@@ -36,7 +36,8 @@ def is_gnu_ld_script_bytes(raw: bytes) -> bool:
 
 def list_7z_symlinks(tool: str, archive: Path) -> List[Tuple[str, str]]:
     """Parse `7z l -slt` output and return (archive_rel_path, link_target) pairs."""
-    res = subprocess.run([tool, "l", "-slt", str(archive)], capture_output=True, text=True, errors="replace")
+    cflags = 0x08000000 if os.name == "nt" else 0
+    res = subprocess.run([tool, "l", "-slt", str(archive)], capture_output=True, text=True, errors="replace", creationflags=cflags)
     if res.returncode != 0:
         return []
     pairs: List[Tuple[str, str]] = []

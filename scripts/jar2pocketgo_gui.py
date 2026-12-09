@@ -540,10 +540,18 @@ class Jar2PocketGoApp(tk.Tk):
 def main() -> int:
     if sys.argv[1:2] == ["--worker-setup"]:
         sys.argv = [sys.argv[0], *sys.argv[2:]]
-        return setup_sdk.main()
+        try:
+            return setup_sdk.main()
+        except Exception as ex:
+            print(f"[ERROR] {ex}", file=sys.stderr, flush=True)
+            return 1
     if sys.argv[1:2] == ["--worker-build"]:
         sys.argv = [sys.argv[0], *sys.argv[2:]]
-        return build_game.main()
+        try:
+            return build_game.main()
+        except Exception as ex:
+            print(f"[ERROR] {ex}", file=sys.stderr, flush=True)
+            return 1
 
     parser = argparse.ArgumentParser(description="jar2pocketgo tkinter GUI")
     parser.add_argument("jar", nargs="?", default=None, help="Optional initial .jar path")

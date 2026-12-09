@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.9 — 2026-12-09
+
+### Windows 7-Zip 24.x Compatibility & Clean GUI Error Handling
+- Fixed `7-Zip 24.07+` exit code `2` (`ERROR: Dangerous link path was ignored` on harmless Linux `/etc/fonts/conf.d/*` symlinks) during `toolchain.7z` extraction on Windows (`scripts/setup_sdk.py`).
+- Added `CREATE_NO_WINDOW` to `7z.exe` / helper subprocesses (`scripts/setup_sdk.py`, `scripts/sdk_symlinks.py`) so no blank console window flashes during GUI SDK setup.
+- Caught worker exceptions in `setup_sdk.py`, `build_game.py`, and `jar2pocketgo_gui.py` so failures print inside the GUI log pane instead of popping up PyInstaller's `Unhandled exception in script` dialog.
+
 ## v0.2.8 — 2026-12-09
 
 ### Out-of-the-Box Portable Release Bundles (No Python / `.NET 9 SDK` / `git` Required)

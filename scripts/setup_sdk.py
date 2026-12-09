@@ -112,6 +112,10 @@ def adoptium_jdk_url(os_key: str, arch_key: str) -> str:
     )
 
 
+def _no_window_flags() -> int:
+    return 0x08000000 if os.name == "nt" else 0
+
+
 def _check_dotnet_has_sdk9(dotnet_exe: str) -> Optional[str]:
     try:
         res = subprocess.run(
@@ -119,6 +123,7 @@ def _check_dotnet_has_sdk9(dotnet_exe: str) -> Optional[str]:
             capture_output=True,
             text=True,
             timeout=10,
+            creationflags=_no_window_flags(),
         )
         if res.returncode != 0:
             return None
@@ -495,15 +500,32 @@ def extract_7z(archive: Path, target_dir: Path, root: Path) -> None:
 
     if tool:
         print(f"[setup] Extracting {archive.name} with {Path(tool).name} -> {target_dir}", flush=True)
-        res = subprocess.run([tool, "x", "-y", f"-o{target_dir}", str(archive)], capture_output=True, text=True, errors="replace")
+        res = subprocess.run(
+            [tool, "x", "-y", f"-o{target_dir}", str(archive)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            creationflags=_no_window_flags(),
+        )
         combined = f"{res.stdout}\n{res.stderr}"
         if res.returncode != 0:
-            sym_warn = "symbolic link" in combined.lower() or "privilege is not held" in combined.lower()
+            error_lines = [ln.strip() for ln in combined.splitlines() if ln.strip().upper().startswith("ERROR:")]
+            def _is_harmless_7z_link_error(line: str) -> bool:
+                low = line.lower()
+                return any(k in low for k in ("dangerous link path", "symbolic link", "privilege is not held"))
             has_sysroot_files = any(target_dir.rglob("crt1.o"))
-            if not (os.name == "nt" and sym_warn and has_sysroot_files):
+            harmless = (
+                os.name == "nt"
+                and has_sysroot_files
+                and (
+                    (len(error_lines) > 0 and all(_is_harmless_7z_link_error(ln) for ln in error_lines))
+                    or (len(error_lines) == 0 and any(k in combined.lower() for k in ("dangerous link path", "symbolic link", "privilege is not held")))
+                )
+            )
+            if not harmless:
                 raise RuntimeError(f"7z extraction failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
             print(
-                "[setup] Note: 7-Zip reported Windows symlink privilege warnings; repairing library files from archive metadata...",
+                f"[setup] Note: 7-Zip skipped {len(error_lines)} unsupported/absolute symlink(s) (normal on Windows); continuing with library repair...",
                 flush=True,
             )
         repaired_meta = materialize_7z_symlinks(target_dir, list_7z_symlinks(tool, archive))
@@ -604,7 +626,8 @@ def install_dotnet(root: Path, dry_run: bool = False) -> None:
                 "9.0",
                 "-InstallDir",
                 str(dst),
-            ]
+            ],
+            creationflags=_no_window_flags(),
         )
         if res.returncode != 0:
             raise RuntimeError(f"dotnet-install.ps1 exited with {res.returncode}")
@@ -718,36 +741,40 @@ def main() -> int:
     root = repo_root()
     selected = [k for k in ("dotnet", "jdk", "zig", "miyoo") if getattr(args, k)]
 
-    if args.repair:
-        for cand in (sdk_dir(root) / "miyoo", root.parent / "toolchain" / "miyoo"):
-            if cand.is_dir():
-                fix_windows_symlinks(cand)
-        st = detect_status(root)
-        print_status(st)
-        return 0 if st["ready_miyoo"] else 1
+    try:
+        if args.repair:
+            for cand in (sdk_dir(root) / "miyoo", root.parent / "toolchain" / "miyoo"):
+                if cand.is_dir():
+                    fix_windows_symlinks(cand)
+            st = detect_status(root)
+            print_status(st)
+            return 0 if st["ready_miyoo"] else 1
 
-    if args.check or (args.json and not selected and not args.force_local and not args.dry_run):
-        st = detect_status(root)
+        if args.check or (args.json and not selected and not args.force_local and not args.dry_run):
+            st = detect_status(root)
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                print_status(st)
+            return 0 if st["ready_miyoo"] else 1
+
+        st = ensure_sdk(
+            root=root,
+            need_miyoo=True,
+            miyoo_libc=args.miyoo_libc,
+            force_local=args.force_local,
+            dry_run=args.dry_run,
+            components=selected if selected else None,
+        )
         if args.json:
             print(json.dumps(st, indent=2))
         else:
+            print()
             print_status(st)
-        return 0 if st["ready_miyoo"] else 1
-
-    st = ensure_sdk(
-        root=root,
-        need_miyoo=True,
-        miyoo_libc=args.miyoo_libc,
-        force_local=args.force_local,
-        dry_run=args.dry_run,
-        components=selected if selected else None,
-    )
-    if args.json:
-        print(json.dumps(st, indent=2))
-    else:
-        print()
-        print_status(st)
-    return 0 if (args.dry_run or st["ready_miyoo"]) else 1
+        return 0 if (args.dry_run or st["ready_miyoo"]) else 1
+    except Exception as ex:
+        print(f"[ERROR] {ex}", file=sys.stderr, flush=True)
+        return 1
 
 
 if __name__ == "__main__":
