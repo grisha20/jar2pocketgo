@@ -107,6 +107,18 @@ jobs:
       - name: Setup Zig only and verify /opt/miyoo auto-detection
         run: |
           python3 scripts/setup_sdk.py --zig
+          {
+            echo "== ls -la /opt/miyoo =="; ls -la /opt/miyoo
+            echo "== layout (depth<=4) =="
+            find /opt/miyoo -maxdepth 4 \( -name 'sysroot' -o -name 'crt1.o' -o -name 'crtbegin.o' -o -name 'ld-*' -o -name 'libSDL*.so*' \) 2>/dev/null | head -40
+            echo "== top-level dirs =="; find /opt/miyoo -maxdepth 2 -type d | head -40
+            echo "== setup_sdk --check =="; python3 scripts/setup_sdk.py --check 2>&1 || true
+          } > diag.txt 2>&1
+          python3 - <<'PY'
+          t = open('diag.txt', errors='replace').read()[:8000]
+          t = t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f"::notice title=Miyoo docker SDK diagnostics::{t}")
+          PY
           python3 scripts/setup_sdk.py --check
 
       - name: Build CLI and run test-suite --target miyoo using /opt/miyoo
