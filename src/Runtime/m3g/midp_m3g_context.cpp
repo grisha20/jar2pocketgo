@@ -1,4 +1,5 @@
 #include "midp_m3g_internal.h"
+#include <stdio.h>
 
 namespace m3g {
 
@@ -7,6 +8,85 @@ uint16_t g_inv_q15[256];
 static bool g_rcp_inited = false;
 
 Context3D g_ctx;
+int32_t g_prof3d_mode = 0;
+Prof3D g_prof3d = {};
+static bool g_prof3d_inited = false;
+
+void prof3d_init() {
+    if (g_prof3d_inited) return;
+    g_prof3d_inited = true;
+    const char *env = getenv("MIDP_PROFILE_3D");
+    if (env && env[0] != '\0' && env[0] != '0') {
+        g_prof3d_mode = (env[0] == '2') ? 2 : 1;
+        memset(&g_prof3d, 0, sizeof(g_prof3d));
+        g_prof3d.win_start_ms = midp_plat_ticks_ms();
+    }
+}
+
+int32_t prof3d_record_fp0(const RasterParams &rp, uint8_t amode, bool has_vcol, bool has_light, uint32_t tris) {
+    uint8_t cl = static_cast<uint8_t>((rp.clamp_s ? 1u : 0u) | (rp.clamp_t ? 2u : 0u));
+    uint8_t nr = rp.need_rgb ? 1u : 0u;
+    uint8_t zt = rp.z_test ? 1u : 0u;
+    uint8_t zw = rp.z_write ? 1u : 0u;
+    uint8_t vc = has_vcol ? 1u : 0u;
+    uint8_t lg = has_light ? 1u : 0u;
+    for (int32_t i = 0; i < g_prof3d.fp0_sig_count; i++) {
+        Prof3DFp0Sig &s = g_prof3d.fp0_sigs[i];
+        if (s.tex_w == rp.tex_w && s.tex_h == rp.tex_h && s.blend == rp.blend_mode &&
+            s.amode == amode && s.clamp == cl && s.need_rgb == nr && s.z_test == zt &&
+            s.z_write == zw && s.vcol == vc && s.lgt == lg) {
+            s.calls++;
+            s.tris += tris;
+            return i;
+        }
+    }
+    if (g_prof3d.fp0_sig_count < 8) {
+        int32_t idx = g_prof3d.fp0_sig_count++;
+        g_prof3d.fp0_sigs[idx] = {
+            rp.tex_w, rp.tex_h, rp.blend_mode, amode, cl, nr, zt, zw, vc, lg, 1u, tris, 0u
+        };
+        return idx;
+    }
+    return -1;
+}
+
+void prof3d_maybe_flush() {
+    if (g_prof3d_mode == 0) return;
+    g_prof3d.binds++;
+    uint32_t now = midp_plat_ticks_ms();
+    uint32_t elapsed = now - g_prof3d.win_start_ms;
+    if (elapsed < 2000u) return;
+
+    fprintf(stderr,
+            "[PROF3D] elapsed=%ums binds=%u clear=%ums bg=%ums spans=%u chunks=%u(persp=%u,aff=%u) vcol=%u(white=%u) mip=[%u,%u,%u,%u]\n",
+            elapsed, g_prof3d.binds, g_prof3d.clear_ms, g_prof3d.bg_ms,
+            g_prof3d.spans, g_prof3d.chunks, g_prof3d.persp_chunks, g_prof3d.affine_chunks,
+            g_prof3d.vcol_draws, g_prof3d.white_vcol_draws,
+            g_prof3d.mip_hits[0], g_prof3d.mip_hits[1], g_prof3d.mip_hits[2], g_prof3d.mip_hits[3]);
+    for (int i = 0; i < 12; i++) {
+        if (g_prof3d.fp_calls[i] == 0u) continue;
+        fprintf(stderr,
+                "[PROF3D:FP] path=%d ms=%u calls=%u tris=%u vis=%u px=%u\n",
+                i, g_prof3d.fp_ms[i], g_prof3d.fp_calls[i], g_prof3d.fp_tris[i],
+                g_prof3d.fp_vis_tris[i], g_prof3d.fp_px[i]);
+    }
+    for (int32_t i = 0; i < g_prof3d.fp0_sig_count; i++) {
+        const Prof3DFp0Sig &s = g_prof3d.fp0_sigs[i];
+        fprintf(stderr,
+                "[PROF3D:FP0] tex=%dx%d blend=%d amode=%u clamp=%u nrgb=%u zt=%u zw=%u vc=%u lgt=%u calls=%u tris=%u px=%u\n",
+                s.tex_w, s.tex_h, s.blend, s.amode, s.clamp, s.need_rgb,
+                s.z_test, s.z_write, s.vcol, s.lgt, s.calls, s.tris, s.px);
+    }
+    if (g_prof3d_mode >= 2) {
+        fprintf(stderr,
+                "[PROF3D:Z] checked_chunks=%u all_zfail=%u z_pass=%u z_fail=%u\n",
+                g_prof3d.z_chunks_checked, g_prof3d.chunks_all_zfail,
+                g_prof3d.z_pass_px, g_prof3d.z_fail_px);
+    }
+    fflush(stderr);
+    memset(&g_prof3d, 0, sizeof(g_prof3d));
+    g_prof3d.win_start_ms = now;
+}
 
 void ensure_rcp_lut() {
     if (g_rcp_inited) return;
@@ -177,10 +257,13 @@ void midp_3d_bind_target(int32_t img_handle, int32_t clear_color_flag,
                          int32_t clear_depth_flag, uint32_t bg_argb) {
     using namespace m3g;
     ensure_rcp_lut();
+    prof3d_init();
+    prof3d_maybe_flush();
     MidpImage *dst = midp_image_slot_mut(img_handle);
     if (!dst || !dst->rgb565) return;
     bool prof = midp_profile_enabled();
-    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
+    bool prof3d = (g_prof3d_mode != 0);
+    uint32_t t0 = (prof || prof3d) ? midp_plat_ticks_ms() : 0u;
     g_ctx.target_handle = img_handle;
     ensure_zbuf(dst->width, dst->height);
 
@@ -197,8 +280,10 @@ void midp_3d_bind_target(int32_t img_handle, int32_t clear_color_flag,
         size_t n = static_cast<size_t>(g_ctx.zbuf_w) * static_cast<size_t>(g_ctx.zbuf_h);
         memset(g_ctx.zbuf, 0xFF, n * sizeof(uint16_t));
     }
-    if (prof) {
-        midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
+    if (prof || prof3d) {
+        uint32_t dt = midp_plat_ticks_ms() - t0;
+        if (prof) midp_profile_add_3d(dt, 0u, 0u);
+        if (prof3d) g_prof3d.clear_ms += dt;
     }
 }
 
@@ -216,7 +301,8 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
     if (vx0 >= vx1 || vy0 >= vy1) return;
 
     bool prof = midp_profile_enabled();
-    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
+    bool prof3d = (g_prof3d_mode != 0);
+    uint32_t t0 = (prof || prof3d) ? midp_plat_ticks_ms() : 0u;
 
     uint16_t bg_c565 = midp_argb_to_565(bg_argb);
     const MidpImage *src = (img_handle > 0) ? midp_image_get(img_handle) : nullptr;
@@ -226,7 +312,11 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
             uint16_t *row = dst->rgb565 + static_cast<size_t>(dy) * static_cast<size_t>(dst->width) + vx0;
             fill_span_565(row, span, bg_c565);
         }
-        if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
+        if (prof || prof3d) {
+            uint32_t dt = midp_plat_ticks_ms() - t0;
+            if (prof) midp_profile_add_3d(dt, 0u, 0u);
+            if (prof3d) g_prof3d.bg_ms += dt;
+        }
         return;
     }
 
@@ -282,7 +372,11 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
                 }
             }
         }
-        if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
+        if (prof || prof3d) {
+            uint32_t dt = midp_plat_ticks_ms() - t0;
+            if (prof) midp_profile_add_3d(dt, 0u, 0u);
+            if (prof3d) g_prof3d.bg_ms += dt;
+        }
         return;
     }
 
@@ -343,7 +437,11 @@ void midp_3d_draw_background(int32_t img_handle, uint32_t bg_argb,
             }
         }
     }
-    if (prof) midp_profile_add_3d(midp_plat_ticks_ms() - t0, 0u, 0u);
+    if (prof || prof3d) {
+        uint32_t dt = midp_plat_ticks_ms() - t0;
+        if (prof) midp_profile_add_3d(dt, 0u, 0u);
+        if (prof3d) g_prof3d.bg_ms += dt;
+    }
 }
 
 void midp_3d_set_viewport(int32_t x, int32_t y, int32_t w, int32_t h) {

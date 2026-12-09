@@ -245,9 +245,11 @@ void midp_3d_draw_triangles(
     if (cx0 >= cx1 || cy0 >= cy1) return;
 
     bool prof = midp_profile_enabled();
-    uint32_t t0 = prof ? midp_plat_ticks_ms() : 0u;
+    bool prof3d = (g_prof3d_mode != 0);
+    uint32_t t0 = (prof || prof3d) ? midp_plat_ticks_ms() : 0u;
 
     RasterParams rp;
+    rp.prof_fp0_idx = -1;
     rp.dst = dst;
     rp.zbuf = g_ctx.zbuf;
     rp.zbuf_w = g_ctx.zbuf_w;
@@ -378,6 +380,27 @@ void midp_3d_draw_triangles(
         gen = ++g_vcache_gen;
     }
 
+    if (__builtin_expect(prof3d, 0)) {
+        if (colors_argb != nullptr) {
+            g_prof3d.vcol_draws++;
+            const uint32_t *vc = static_cast<const uint32_t *>(colors_argb);
+            bool all_white = true;
+            for (int32_t vi = 0; vi < vertex_count; vi++) {
+                if ((vc[vi] & 0x00FFFFFFu) != 0x00FFFFFFu) {
+                    all_white = false;
+                    break;
+                }
+            }
+            if (all_white) g_prof3d.white_vcol_draws++;
+        }
+        if (rp.fast_path == 0) {
+            uint8_t amode = (rp.tex_alpha && tex) ? tex->alpha_mode : 0u;
+            bool hl = (g_ctx.lighting_enabled && norms_q14 != nullptr);
+            rp.prof_fp0_idx = prof3d_record_fp0(
+                rp, amode, colors_argb != nullptr, hl, static_cast<uint32_t>(index_count / 3));
+        }
+    }
+
     for (int32_t i = 0; i + 2 < index_count; i += 3) {
         uint16_t i0 = idx[i], i1 = idx[i + 1], i2 = idx[i + 2];
         if (i0 >= vertex_count || i1 >= vertex_count || i2 >= vertex_count) continue;
@@ -408,8 +431,16 @@ void midp_3d_draw_triangles(
 
         emit_screen_triangle(rp, cy0, cy1, cx0, cx1, cull_mode, sv[0], sv[1], sv[2]);
     }
-    if (prof) {
-        midp_profile_add_3d(midp_plat_ticks_ms() - t0, 1u, static_cast<uint32_t>(index_count / 3));
+    if (prof || prof3d) {
+        uint32_t dt = midp_plat_ticks_ms() - t0;
+        if (prof) {
+            midp_profile_add_3d(dt, 1u, static_cast<uint32_t>(index_count / 3));
+        }
+        if (prof3d) {
+            g_prof3d.fp_ms[rp.fast_path] += dt;
+            g_prof3d.fp_calls[rp.fast_path]++;
+            g_prof3d.fp_tris[rp.fast_path] += static_cast<uint32_t>(index_count / 3);
+        }
     }
 }
 

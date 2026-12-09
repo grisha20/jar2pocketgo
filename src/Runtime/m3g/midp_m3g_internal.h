@@ -114,7 +114,56 @@ struct RasterParams {
     bool use_colorkey;
     uint8_t mip_max;
     int32_t fast_path; /* 0=general, 1..7=PoT repeat, 8..9=PoT clamp ZRW, 10=PoT ADD, 11=PoT clamp alpha ZRO */
+    int32_t prof_fp0_idx;
 };
+
+struct Prof3DFp0Sig {
+    int32_t tex_w;
+    int32_t tex_h;
+    int32_t blend;
+    uint8_t amode;
+    uint8_t clamp;
+    uint8_t need_rgb;
+    uint8_t z_test;
+    uint8_t z_write;
+    uint8_t vcol;
+    uint8_t lgt;
+    uint32_t calls;
+    uint32_t tris;
+    uint32_t px;
+};
+
+struct Prof3D {
+    uint32_t win_start_ms;
+    uint32_t binds;
+    uint32_t clear_ms;
+    uint32_t bg_ms;
+    uint32_t fp_ms[12];
+    uint32_t fp_calls[12];
+    uint32_t fp_tris[12];
+    uint32_t fp_vis_tris[12];
+    uint32_t fp_px[12];
+    uint32_t spans;
+    uint32_t chunks;
+    uint32_t persp_chunks;
+    uint32_t affine_chunks;
+    uint32_t vcol_draws;
+    uint32_t white_vcol_draws;
+    uint32_t mip_hits[4];
+    uint32_t z_pass_px;
+    uint32_t z_fail_px;
+    uint32_t chunks_all_zfail;
+    uint32_t z_chunks_checked;
+    Prof3DFp0Sig fp0_sigs[8];
+    int32_t fp0_sig_count;
+};
+
+extern int32_t g_prof3d_mode;
+extern Prof3D g_prof3d;
+
+void prof3d_init();
+void prof3d_maybe_flush();
+int32_t prof3d_record_fp0(const RasterParams &rp, uint8_t amode, bool has_vcol, bool has_light, uint32_t tris);
 
 struct Context3D {
     int32_t target_handle = 0;
@@ -311,11 +360,12 @@ static inline void resolve_mip(
     w_mask = rp.w_mask;
     h_mask = rp.h_mask;
     w_shift = rp.w_shift;
+    int lvl = 0;
     if (rp.mip_max > 0u && rp.mip != nullptr) {
         int32_t adu = (du >= 0) ? du : -du;
         int32_t adv = (dv >= 0) ? dv : -dv;
         uint32_t step_i = static_cast<uint32_t>(adu > adv ? adu : adv) >> 16;
-        int lvl = (step_i >= 6u) ? 3 : ((step_i >= 3u) ? 2 : ((step_i >= 2u) ? 1 : 0));
+        lvl = (step_i >= 6u) ? 3 : ((step_i >= 3u) ? 2 : ((step_i >= 2u) ? 1 : 0));
         if (lvl > static_cast<int>(rp.mip_max)) lvl = static_cast<int>(rp.mip_max);
         if (lvl > 0) {
             const MidpTexMip *m = rp.mip;
@@ -328,8 +378,13 @@ static inline void resolve_mip(
                 w_shift -= lvl;
                 u >>= lvl; du >>= lvl;
                 v >>= lvl; dv >>= lvl;
+            } else {
+                lvl = 0;
             }
         }
+    }
+    if (__builtin_expect(g_prof3d_mode != 0, 0)) {
+        g_prof3d.mip_hits[lvl]++;
     }
 }
 

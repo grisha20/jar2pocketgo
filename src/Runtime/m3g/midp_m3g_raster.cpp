@@ -118,7 +118,30 @@ static inline void edge_step(EdgeDDA &e, bool has_tex, bool persp, bool need_rgb
 }
 
 static inline void emit_chunk(const RasterParams &rp, uint16_t *fb_row, uint16_t *zb_row,
-                              int32_t x, const ChunkUVZ &st, const ChunkRGB &rgb) {
+                              int32_t x, const ChunkUVZ &st, const ChunkRGB &rgb, bool is_persp) {
+    if (__builtin_expect(g_prof3d_mode != 0, 0)) {
+        g_prof3d.chunks++;
+        if (is_persp) g_prof3d.persp_chunks++;
+        else g_prof3d.affine_chunks++;
+        g_prof3d.fp_px[rp.fast_path] += static_cast<uint32_t>(st.count);
+        if (rp.fast_path == 0 && rp.prof_fp0_idx >= 0) {
+            g_prof3d.fp0_sigs[rp.prof_fp0_idx].px += static_cast<uint32_t>(st.count);
+        }
+        if (g_prof3d_mode >= 2 && rp.z_test && zb_row && st.count > 0 && (x + st.count) <= rp.zbuf_w) {
+            int32_t cz = st.z;
+            uint32_t pass = 0u, fail = 0u;
+            for (int32_t k = 0; k < st.count; k++) {
+                uint16_t zval = static_cast<uint16_t>(cz < 0 ? 0 : (cz >> 8));
+                if (zval <= zb_row[x + k]) pass++;
+                else fail++;
+                cz += st.dz;
+            }
+            g_prof3d.z_pass_px += pass;
+            g_prof3d.z_fail_px += fail;
+            g_prof3d.z_chunks_checked++;
+            if (pass == 0u) g_prof3d.chunks_all_zfail++;
+        }
+    }
     if (rp.chunk_fn != nullptr) {
         rp.chunk_fn(rp, fb_row + x, zb_row ? (zb_row + x) : nullptr, st);
     } else {
@@ -137,7 +160,7 @@ static inline void emit_flat_span(
     ChunkUVZ st { rem, L->z, 0, cur_u, 0, cur_v, 0 };
     ChunkRGB rgb { rp.need_rgb ? (L->r >> 8) : 65280, 0, rp.need_rgb ? (L->g >> 8) : 65280, 0,
                    rp.need_rgb ? (L->b >> 8) : 65280, 0, true, gray_rgb };
-    emit_chunk(rp, fb_row, zb_row, x_start, st, rgb);
+    emit_chunk(rp, fb_row, zb_row, x_start, st, rgb, false);
 }
 
 static __attribute__((noinline)) void raster_span(
@@ -156,6 +179,9 @@ static __attribute__((noinline)) void raster_span(
     if (x_start > x_end) return;
 
     int32_t rem = x_end - x_start + 1;
+    if (__builtin_expect(g_prof3d_mode != 0, 0)) {
+        g_prof3d.spans++;
+    }
     uint16_t *fb_row = rp.dst->rgb565 + static_cast<size_t>(y) * static_cast<size_t>(rp.dst->width);
     uint16_t *zb_row = (rp.zbuf && y < rp.zbuf_h) ? (rp.zbuf + static_cast<size_t>(y) * static_cast<size_t>(rp.zbuf_w)) : nullptr;
 
@@ -239,7 +265,7 @@ static __attribute__((noinline)) void raster_span(
             cur_v = L->v + ((pre_x_q4 > 0) ? static_cast<int32_t>((static_cast<int64_t>(dv) * pre_x_q4) >> 4) : 0);
         }
         ChunkUVZ st { rem, cur_z, dz, cur_u, du, cur_v, dv };
-        emit_chunk(rp, fb_row, zb_row, x_start, st, rgb);
+        emit_chunk(rp, fb_row, zb_row, x_start, st, rgb, false);
         return;
     }
 
@@ -267,7 +293,7 @@ static __attribute__((noinline)) void raster_span(
         int32_t du_sub = (du_diff >= 0) ? (du_diff >> persp_shift) : -((-du_diff) >> persp_shift);
         int32_t dv_sub = (dv_diff >= 0) ? (dv_diff >> persp_shift) : -((-dv_diff) >> persp_shift);
         ChunkUVZ st { step, cur_z, dz, u0, du_sub, v0, dv_sub };
-        emit_chunk(rp, fb_row, zb_row, x, st, rgb);
+        emit_chunk(rp, fb_row, zb_row, x, st, rgb, true);
         u0 = u1;
         v0 = v1;
         x += step;
@@ -291,7 +317,7 @@ static __attribute__((noinline)) void raster_span(
         int32_t du_sub = mul_rcp20(static_cast<int64_t>(u1) - static_cast<int64_t>(u0), inv_rem);
         int32_t dv_sub = mul_rcp20(static_cast<int64_t>(v1) - static_cast<int64_t>(v0), inv_rem);
         ChunkUVZ st { rem, cur_z, dz, u0, du_sub, v0, dv_sub };
-        emit_chunk(rp, fb_row, zb_row, x, st, rgb);
+        emit_chunk(rp, fb_row, zb_row, x, st, rgb, true);
     }
 }
 
@@ -328,6 +354,9 @@ void raster_triangle(const RasterParams &rp, int32_t cy0, int32_t cy1,
     int32_t y_start = y_top < cy0 ? cy0 : y_top;
     int32_t y_end = y_bot > cy1 ? cy1 : y_bot;
     if (y_start >= y_end) return;
+    if (__builtin_expect(g_prof3d_mode != 0, 0)) {
+        g_prof3d.fp_vis_tris[rp.fast_path]++;
+    }
 
     int64_t w_min = v0.w;
     if (v1.w < w_min) w_min = v1.w;
