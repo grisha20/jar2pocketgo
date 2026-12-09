@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.7 — 2026-12-09
+
+### Windows SDK, `.bat` & GUI Fixes (GitHub Issue #1)
+- **Windows `7z` symlink repair (`scripts/sdk_symlinks.py`, `scripts/setup_sdk.py`):** restores 0-byte, stub, or omitted ELF symlinks (`lib/libc.so.1`, `lib/ld-uClibc.so.1`, `usr/lib/libSDL.so`) via `7z l -slt` metadata and sibling ELF scanning (`--repair`, also auto-run on `ensure_sdk`) without requiring Admin or Developer Mode — fixing `ld.lld: undefined symbol: raise` link errors.
+- **GUI logs no longer lost (`scripts/jar2pocketgo_gui.py`, `scripts/build_game.py`):** launching via `jar2pocketgo-gui.bat` (`pyw`/`pythonw`) now spawns worker scripts under console `python.exe` with `CREATE_NO_WINDOW`, preserving compiler/linker `stdout`/`stderr` inside the GUI log pane.
+- **`.bat` Python 3 detection (`jar2pocketgo.bat`, `jar2pocketgo-gui.bat`):** fixed nested `cmd.exe` `%errorlevel%` bug and added multi-match probing across `py -3`, `where python`, `where python3`, and standard Windows Python folders while skipping `WindowsApps` Store aliases.
+- **Static `musl` detection:** added clear diagnostics in `setup_sdk.py` and `ToolchainProfile.cs` warning when a `musl` sysroot lacks shared `.so` libraries (`MiyooCFW/toolchain v2.0.0`), guiding users to default `uclibc` or a dynamic buildroot sysroot.
+
+### Linux `--target host` Support & Standalone PyInstaller GUI
+- Added `src/Runtime/platform/platform_host_linux.c` loading `libSDL2-2.0.so.0` at runtime via `dlopen` (zero `-dev` headers needed to compile; `MIDP_HEADLESS=1` and `test-suite` run without SDL2) and enabled `--target host` on Linux `x86_64`/`aarch64` in CLI (`BuildPipeline.cs`, `Program.cs`) and GUI, plus `#if defined(__arm__)` guard in `src/Runtime/core/midp_core.c`.
+- Added PyInstaller worker dispatch (`--worker-setup` / `--worker-build`), `scripts/build_gui_release.py`, and `.github/workflows/release-gui.yml` to automatically build and attach standalone `jar2pocketgo-gui-windows-x64.exe` and `jar2pocketgo-gui-linux-x64` binaries on release tags.
+- Added env-gated `MIDP_PROFILE_3D` rasterizer micro-profiler (`src/Runtime/m3g/`).
+
 ## v0.2.6 — 2026-12-09
 
 ### Native C++ Skeletal Skinning & Division-Free 3D Pipeline
