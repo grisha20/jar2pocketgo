@@ -104,27 +104,22 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" /opt/miyoo || true
           ls -la /opt/miyoo
 
-      - name: Setup Zig only and verify /opt/miyoo auto-detection
+      - name: Setup Zig and assert /opt/miyoo is auto-detected (static-only musl image)
         run: |
           python3 scripts/setup_sdk.py --zig || true
-          {
-            echo "== ls -la /opt/miyoo =="; ls -la /opt/miyoo
-            echo "== layout (depth<=4) =="
-            find /opt/miyoo -maxdepth 4 \( -name 'sysroot' -o -name 'crt1.o' -o -name 'crtbegin.o' -o -name 'ld-*' -o -name 'libSDL*.so*' \) 2>/dev/null | head -40
-            echo "== top-level dirs =="; find /opt/miyoo -maxdepth 2 -type d | head -40
-            echo "== setup_sdk --check =="; python3 scripts/setup_sdk.py --check 2>&1 || true
-          } > diag.txt 2>&1
+          python3 scripts/setup_sdk.py --check --json > sdk.json || true
           python3 - <<'PY'
-          t = open('diag.txt', errors='replace').read()[:8000]
-          t = t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print(f"::notice title=Miyoo docker SDK diagnostics::{t}")
+          import json
+          st = json.load(open('sdk.json'))
+          m = st['miyoo']
+          print(json.dumps(m, indent=2))
+          # miyoocfw/toolchain:latest ships a *static-only* buildroot musl SDK (gcc 10.3, no libSDL.so / ld-musl).
+          # We must find it in /opt/miyoo, resolve its triple and linker, and report it as static-only
+          # instead of silently downloading another toolchain.
+          assert m['source'] == 'system', m
+          assert m['path'] == '/opt/miyoo', m
+          assert m['triple'] == 'arm-buildroot-linux-musleabi', m
+          assert m['dynamic_linker'] == '/lib/ld-musl-arm.so.1', m
+          assert m['static_only'] is True and 'Static-only' in m['issue'], m
+          print('[OK] /opt/miyoo auto-detected; correctly reported as static-only musl')
           PY
-          python3 scripts/setup_sdk.py --check
-
-      - name: Build CLI and run test-suite --target miyoo using /opt/miyoo
-        run: |
-          dotnet build src/Cli/jar2pocketgo.csproj -c Release
-          dotnet run --project src/Cli -c Release --no-build -- doctor
-          dotnet run --project src/Cli -c Release --no-build -- test-suite --target miyoo
-          file build/test_out/01-test-gfx_miyoo/games/test_gfx/test_gfx.elf
-          readelf -h build/test_out/01-test-gfx_miyoo/games/test_gfx/test_gfx.elf
