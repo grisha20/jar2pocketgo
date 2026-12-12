@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.12 — 2026-12-12
+
+### GUI Progress Bar & Timer, Dynamic MiyooCFW `shared-musl`/`shared-uclibc` CI & `<endian.h>` Fix (GitHub Issue #1)
+- **GUI live progress bar & elapsed timer (`scripts/jar2pocketgo_gui.py`):** added a `ttk.Progressbar` and live `M:SS` elapsed timer below the action bar, switching between determinate download percentage/MB (`setup_sdk.py`) and animated stage indicators during SDK extraction, symlink repair, JAR inspection, and compilation.
+- **Fixed `musl` sysroot `<endian.h>` & include order (`src/Cli/Pipeline/BuildPipeline.cs`):** ordered project include paths (`src/Runtime/`, `opencore-amr`) ahead of Miyoo sysroot `-I` dirs so sysroot headers never shadow project headers (e.g. `typedef.h`) while still overriding Zig's bundled `musl 1.2` headers on uClibc, and suppressed `-Wbitwise-op-parentheses` / `-Wshift-op-parentheses` for `musl` `<endian.h>` under `-Werror`.
+- **Dynamic MiyooCFW Docker SDK CI matrix (`.github/workflows/ci.yml`):** updated Linux CI to compile and link `test-suite --target miyoo` and verify ARM little-endian ELF headers and dynamic linkers against both `miyoocfw/toolchain-shared-uclibc:latest` (`ld-uClibc`) and `miyoocfw/toolchain-shared-musl:latest` (`ld-musl`).
+
 ## v0.2.11 — 2026-12-10
 
 ### GUI Output Path, Linux Host Compile, `/opt/miyoo` & `musl` SDK Auto-Detection, Linux CI (GitHub Issue #1)
