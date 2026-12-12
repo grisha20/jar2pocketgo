@@ -268,7 +268,8 @@ public static class BuildPipeline
                     "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
                     "-std=c++17", "-O3", "-fomit-frame-pointer", "-fno-exceptions", "-fno-rtti", "-fno-common", "-fno-PIC",
                     "-ffunction-sections", "-fdata-sections",
-                    "-isystem", $"{sr}/usr/include"
+                    "-Wno-bitwise-op-parentheses", "-Wno-shift-op-parentheses",
+                    "-I", $"{sr}/usr/include"
                 });
             }
             else
@@ -326,7 +327,7 @@ public static class BuildPipeline
                     "-DPV_CPU_ARCH_VERSION=5", "-DPV_COMPILER=1",
                     "-std=c++11", "-O2", "-fomit-frame-pointer", "-fno-exceptions", "-fno-rtti", "-fno-common", "-fno-PIC",
                     "-ffunction-sections", "-fdata-sections",
-                    "-isystem", $"{sr}/usr/include"
+                    "-I", $"{sr}/usr/include"
                 });
             }
             else
@@ -375,7 +376,8 @@ public static class BuildPipeline
                 "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
                 "-D_POSIX_C_SOURCE=200809L", "-D_GNU_SOURCE=1", "-D_REENTRANT",
-                "-isystem", $"{sr}/usr/include", "-isystem", $"{sr}/usr/include/SDL"
+                "-Wno-bitwise-op-parentheses", "-Wno-shift-op-parentheses",
+                "-I", $"{sr}/usr/include", "-I", $"{sr}/usr/include/SDL"
             });
             if (isImageFile) args.Add("-Wno-macro-redefined");
         }
@@ -455,7 +457,7 @@ public static class BuildPipeline
                 "-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-ftrivial-auto-var-init=zero", "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
                 "-Wno-parentheses-equality", "-Wno-incompatible-pointer-types-discards-qualifiers",
-                "-isystem", $"{sr}/usr/include",
+                "-I", $"{sr}/usr/include",
                 "-include", impH, "-include", cfgHeader
             };
             if (requires3D && File.Exists(imp3dH))
