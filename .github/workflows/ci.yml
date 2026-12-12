@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -79,6 +79,16 @@ jobs:
 
   linux-miyoocfw-docker-sdk:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: shared-uclibc
+            image: miyoocfw/toolchain-shared-uclibc:latest
+            expected_linker: ld-uClibc
+          - name: shared-musl
+            image: miyoocfw/toolchain-shared-musl:latest
+            expected_linker: ld-musl
     steps:
       - uses: actions/checkout@v4
 
@@ -90,36 +100,95 @@ jobs:
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Extract MiyooCFW Docker toolchain to /opt/miyoo
+        env:
+          TC_IMAGE: ${{ matrix.image }}
         run: |
-          docker pull miyoocfw/toolchain:latest
-          docker create --name miyoo_tc miyoocfw/toolchain:latest
+          docker pull "$TC_IMAGE"
+          docker create --name miyoo_tc "$TC_IMAGE"
           sudo docker cp miyoo_tc:/opt/miyoo /opt/miyoo
           docker rm miyoo_tc
           sudo chown -R "$(id -u):$(id -g)" /opt/miyoo || true
           ls -la /opt/miyoo
 
-      - name: Setup Zig and assert /opt/miyoo is auto-detected (static-only musl image)
+      - name: Setup Zig and verify /opt/miyoo auto-detection
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          EXPECTED_LINKER: ${{ matrix.expected_linker }}
         run: |
           python3 scripts/setup_sdk.py --zig || true
           python3 scripts/setup_sdk.py --check --json > sdk.json || true
           python3 - <<'PY'
-          import json
-          st = json.load(open('sdk.json'))
-          m = st['miyoo']
-          print(json.dumps(m, indent=2))
-          # miyoocfw/toolchain:latest ships a *static-only* buildroot musl SDK (gcc 10.3, no libSDL.so / ld-musl).
-          # We must find it in /opt/miyoo, resolve its triple and linker, and report it as static-only
-          # instead of silently downloading another toolchain.
-          assert m['source'] == 'system', m
-          assert m['path'] == '/opt/miyoo', m
-          assert m['triple'] == 'arm-buildroot-linux-musleabi', m
-          assert m['dynamic_linker'] == '/lib/ld-musl-arm.so.1', m
-          assert m['static_only'] is True and 'Static-only' in m['issue'], m
-          print('[OK] /opt/miyoo auto-detected; correctly reported as static-only musl')
+          import json, os, subprocess, sys
+          mname = os.environ["MATRIX_NAME"]
+          expected = os.environ["EXPECTED_LINKER"]
+          raw = open("sdk.json", encoding="utf-8", errors="replace").read()
+          try:
+              st = json.loads(raw)
+              m = st.get("miyoo", {})
+              assert m.get("source") == "system", f"source={m.get('source')}"
+              assert m.get("path") == "/opt/miyoo", f"path={m.get('path')}"
+              assert m.get("ok") is True, f"ok={m.get('ok')} issue={m.get('issue')}"
+              assert expected in (m.get("dynamic_linker") or ""), f"linker={m.get('dynamic_linker')}"
+              print(f"[OK] ({mname}) detected {m.get('triple')} -> {m.get('dynamic_linker')}")
+          except Exception as ex:
+              find_out = subprocess.check_output(
+                  ["bash", "-lc", "ls -la /opt/miyoo; find /opt/miyoo -maxdepth 4 \\( -name 'crt1.o' -o -name 'libSDL.so*' -o -name 'ld-*.so*' -o -name 'libgcc.a' \\) 2>/dev/null | head -n 40"],
+                  text=True, errors="replace"
+              )
+              msg = f"Detect failed ({mname}): {ex}\n--- sdk.json ---\n{raw}\n--- /opt/miyoo ---\n{find_out}"
+              enc = msg[-3500:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Docker SDK detect ({mname})::{enc}")
+              sys.exit(1)
+          PY
+
+      - name: Build CLI and run doctor + test-suite --target miyoo
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+        run: |
+          dotnet build src/Cli/jar2pocketgo.csproj -c Release
+          {
+            set -e
+            echo "=== doctor ==="
+            dotnet run --project src/Cli -c Release --no-build -- doctor
+            echo "=== test-suite --target miyoo ==="
+            dotnet run --project src/Cli -c Release --no-build -- test-suite --target miyoo
+          } 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+          mname = os.environ["MATRIX_NAME"]
+          txt = Path("build.log").read_text(encoding="utf-8", errors="replace")
+          tail = txt[-3500:]
+          enc = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=Miyoo build ({mname})::{enc}")
+          PY
+            exit "$rc"
+          fi
+
+      - name: Verify output ELF header and dynamic linker
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          EXPECTED_LINKER: ${{ matrix.expected_linker }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess, sys
+          mname = os.environ["MATRIX_NAME"]
+          expected = os.environ["EXPECTED_LINKER"]
+          elfs = sorted(pathlib.Path("build/test_out").rglob("*.elf"))
+          assert elfs, "No .elf artifacts found in build/test_out"
+          for elf in elfs:
+              f_out = subprocess.check_output(["file", str(elf)], text=True)
+              r_out = subprocess.check_output(["readelf", "-h", "-l", str(elf)], text=True)
+              print(f"=== {elf} ===\n{f_out.strip()}")
+              assert "ELF 32-bit LSB" in f_out and "ARM" in f_out, f"Unexpected arch/endianness in {elf}: {f_out}"
+              assert expected in r_out, f"Expected linker {expected} missing in {elf}:\n{r_out}"
+          print(f"[OK] ({mname}) verified {len(elfs)} ARM LSB ELF(s) with {expected}")
           PY

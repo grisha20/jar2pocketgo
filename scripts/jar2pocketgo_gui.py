@@ -8,14 +8,19 @@ import argparse
 import os
 import platform
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
+
+DOWNLOAD_PCT_RE = re.compile(r"\.\.\.\s+(\d{1,3})%\s*\(([^)]+)\)")
+DOWNLOAD_MB_RE = re.compile(r"\.\.\.\s+([\d.]+\s+MB\s+downloaded)", re.IGNORECASE)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -56,6 +61,12 @@ class Jar2PocketGoApp(tk.Tk):
         self.log_queue: "queue.Queue[tuple]" = queue.Queue()
         self.worker_proc: Optional[subprocess.Popen] = None
         self.busy = False
+        self.busy_start_ts: float = 0.0
+        self.busy_base_status: str = ""
+        self.progress_mode: str = "idle"
+        self.progress_detail: str = ""
+        self._last_elapsed_sec: int = -1
+        self._last_progress_detail: str = ""
         self.sdk_status: Dict[str, object] = {}
 
         self.title("jar2pocketgo — J2ME to PocketGo / MiyooCFW Builder")
@@ -245,6 +256,14 @@ class Jar2PocketGoApp(tk.Tk):
         self.status_var = tk.StringVar(value="Idle")
         ttk.Label(act, textvariable=self.status_var, style="SubHeader.TLabel").pack(side="right", padx=(0, 12))
 
+        # Progress bar row
+        prog = ttk.Frame(root_frame)
+        prog.pack(fill="x", pady=(0, 8))
+        self.progress_bar = ttk.Progressbar(prog, orient="horizontal", mode="determinate", maximum=100, value=0)
+        self.progress_bar.pack(side="left", fill="x", expand=True)
+        self.progress_var = tk.StringVar(value="")
+        ttk.Label(prog, textvariable=self.progress_var, style="SubHeader.TLabel").pack(side="right", padx=(10, 0))
+
         # 5. Live Log console
         log_frame = ttk.LabelFrame(root_frame, text=" Build & Setup Log ", style="Card.TLabelframe", padding=6)
         log_frame.pack(fill="both", expand=True)
@@ -280,9 +299,77 @@ class Jar2PocketGoApp(tk.Tk):
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
 
+    @staticmethod
+    def _format_elapsed(seconds: float) -> str:
+        total = max(0, int(seconds))
+        mins, secs = divmod(total, 60)
+        if mins >= 60:
+            hrs, mins = divmod(mins, 60)
+            return f"{hrs}:{mins:02d}:{secs:02d}"
+        return f"{mins}:{secs:02d}"
+
+    def _set_progress_indeterminate(self, detail: str) -> None:
+        if self.progress_mode != "indeterminate":
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.start(12)
+            self.progress_mode = "indeterminate"
+        self.progress_detail = detail
+
+    def _update_progress_from_line(self, line: str) -> None:
+        m = DOWNLOAD_PCT_RE.search(line)
+        if m:
+            pct = min(100, max(0, int(m.group(1))))
+            if self.progress_mode != "determinate":
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate")
+                self.progress_mode = "determinate"
+            self.progress_bar["value"] = pct
+            self.progress_detail = f"{pct}% ({m.group(2)})"
+            return
+
+        m_mb = DOWNLOAD_MB_RE.search(line)
+        if m_mb:
+            self._set_progress_indeterminate(m_mb.group(1))
+            return
+
+        low = line.strip().lower()
+        if not low:
+            return
+        if "[setup] downloading" in low:
+            self._set_progress_indeterminate("Downloading SDK...")
+        elif "[setup] extracting" in low:
+            self._set_progress_indeterminate("Extracting SDK...")
+        elif "[setup] repairing" in low or "[setup] materialized" in low:
+            self._set_progress_indeterminate("Repairing symlinks...")
+        elif "[build_game]" in low:
+            self._set_progress_indeterminate("Building...")
+        elif "synthesized" in low:
+            self._set_progress_indeterminate("Patching stubs...")
+        elif "teavm" in low:
+            self._set_progress_indeterminate("TeaVM AOT...")
+        elif "[jar2pocketgo] built" in low:
+            self._set_progress_indeterminate("Finalizing...")
+
     def _set_busy(self, busy: bool, status: str) -> None:
         self.busy = busy
         self.status_var.set(status)
+        if busy:
+            self.busy_start_ts = time.monotonic()
+            self.busy_base_status = status
+            self.progress_detail = ""
+            self._last_elapsed_sec = -1
+            self._last_progress_detail = ""
+            self._set_progress_indeterminate("")
+            self.progress_var.set("0:00")
+        else:
+            elapsed = time.monotonic() - self.busy_start_ts if self.busy_start_ts > 0 else 0.0
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate")
+            self.progress_bar["value"] = 100 if status == "Done" else 0
+            self.progress_mode = "idle"
+            self.progress_var.set(f"{status} ({self._format_elapsed(elapsed)})" if self.busy_start_ts > 0 else "")
+            self.busy_start_ts = 0.0
         st = "disabled" if busy else "normal"
         for btn in (self.btn_build, self.btn_inspect, self.btn_setup, self.btn_refresh, self.btn_browse_jar, self.btn_browse_jad, self.btn_browse_out):
             btn.configure(state=st)
@@ -424,6 +511,7 @@ class Jar2PocketGoApp(tk.Tk):
                 kind = msg[0]
                 if kind == "log":
                     self.append_log(msg[1])
+                    self._update_progress_from_line(msg[1])
                 elif kind == "done":
                     _, rc, output, callback = msg
                     self._set_busy(False, "Done" if rc == 0 else f"Failed (exit {rc})")
@@ -432,6 +520,13 @@ class Jar2PocketGoApp(tk.Tk):
                         callback(rc, output)
         except queue.Empty:
             pass
+        if self.busy and self.busy_start_ts > 0:
+            elapsed_sec = int(time.monotonic() - self.busy_start_ts)
+            if elapsed_sec != self._last_elapsed_sec or self.progress_detail != self._last_progress_detail:
+                self._last_elapsed_sec = elapsed_sec
+                self._last_progress_detail = self.progress_detail
+                timer_txt = self._format_elapsed(elapsed_sec)
+                self.progress_var.set(f"{self.progress_detail} · {timer_txt}" if self.progress_detail else timer_txt)
         self.after(60, self._poll_queue)
 
     def on_cancel(self) -> None:
