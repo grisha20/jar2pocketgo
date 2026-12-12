@@ -260,14 +260,19 @@ def _probe_miyoo_root(cand_root: Path) -> Optional[Dict[str, str]]:
         dyn_ok, issue_msg, static_only = diagnose_miyoo_sysroot(sysroot, triple)
 
         lib_dir = sysroot / "lib"
-        dyn_linker = "/lib/ld-musl-arm.so.1" if "musl" in triple.lower() else "/lib/ld-uClibc.so.0"
+        dyn_linker = "/lib/ld-musl-arm.so.1" if "musl" in triple.lower() else "/lib/ld-uClibc.so.1"
         if lib_dir.is_dir():
             musl_lds = sorted(p for p in lib_dir.glob("ld-musl-arm*.so*") if is_elf_file(p))
             uclibc_lds = sorted(p for p in lib_dir.glob("ld-uClibc*.so*") if is_elf_file(p))
             if musl_lds:
-                dyn_linker = f"/lib/{musl_lds[0].name}"
+                dyn_linker = "/lib/ld-musl-arm.so.1" if (lib_dir / "ld-musl-arm.so.1").exists() else f"/lib/{musl_lds[0].name}"
             elif uclibc_lds:
-                dyn_linker = f"/lib/{uclibc_lds[0].name}"
+                if (lib_dir / "ld-uClibc.so.1").exists():
+                    dyn_linker = "/lib/ld-uClibc.so.1"
+                elif (lib_dir / "ld-uClibc.so.0").exists():
+                    dyn_linker = "/lib/ld-uClibc.so.0"
+                else:
+                    dyn_linker = f"/lib/{uclibc_lds[0].name}"
 
         return {
             "root": str(cand_root.resolve()),

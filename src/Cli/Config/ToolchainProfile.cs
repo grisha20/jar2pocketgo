@@ -408,17 +408,27 @@ public sealed class RepoPaths
         string libDir = Path.Combine(sysroot, "lib");
         if (Directory.Exists(libDir))
         {
-            string? muslLd = Directory.GetFiles(libDir, "ld-musl-arm*.so*").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault(IsValidElfFile);
-            if (!string.IsNullOrEmpty(muslLd))
-                return "/lib/" + Path.GetFileName(muslLd);
+            var muslLds = Directory.GetFiles(libDir, "ld-musl-arm*.so*").Where(IsValidElfFile).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (muslLds.Length > 0)
+            {
+                if (File.Exists(Path.Combine(libDir, "ld-musl-arm.so.1")))
+                    return "/lib/ld-musl-arm.so.1";
+                return "/lib/" + Path.GetFileName(muslLds[0]);
+            }
 
-            string? uclibcLd = Directory.GetFiles(libDir, "ld-uClibc*.so*").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault(IsValidElfFile);
-            if (!string.IsNullOrEmpty(uclibcLd))
-                return "/lib/" + Path.GetFileName(uclibcLd);
+            var uclibcLds = Directory.GetFiles(libDir, "ld-uClibc*.so*").Where(IsValidElfFile).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (uclibcLds.Length > 0)
+            {
+                if (File.Exists(Path.Combine(libDir, "ld-uClibc.so.1")))
+                    return "/lib/ld-uClibc.so.1";
+                if (File.Exists(Path.Combine(libDir, "ld-uClibc.so.0")))
+                    return "/lib/ld-uClibc.so.0";
+                return "/lib/" + Path.GetFileName(uclibcLds[0]);
+            }
         }
         return sysroot.Contains("musl", StringComparison.OrdinalIgnoreCase)
             ? "/lib/ld-musl-arm.so.1"
-            : "/lib/ld-uClibc.so.0";
+            : "/lib/ld-uClibc.so.1";
     }
 
     private static string? FindOnPath(string exeName)
