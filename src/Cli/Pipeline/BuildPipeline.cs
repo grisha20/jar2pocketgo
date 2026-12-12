@@ -268,15 +268,20 @@ public static class BuildPipeline
                     "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
                     "-std=c++17", "-O3", "-fomit-frame-pointer", "-fno-exceptions", "-fno-rtti", "-fno-common", "-fno-PIC",
                     "-ffunction-sections", "-fdata-sections",
-                    "-Wno-bitwise-op-parentheses", "-Wno-shift-op-parentheses",
-                    "-I", $"{sr}/usr/include"
+                    "-Wno-bitwise-op-parentheses", "-Wno-shift-op-parentheses"
                 });
             }
             else
             {
                 args.AddRange(new[] { "-target", GetHostZigTarget(), "-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti" });
             }
-            args.AddRange(new[] { "-Wall", "-Wextra", "-Werror", "-I", paths.RuntimeDir, "-c", cpp, "-o", obj });
+            args.AddRange(new[] { "-Wall", "-Wextra", "-Werror", "-I", paths.RuntimeDir });
+            if (target == "miyoo")
+            {
+                string sr = paths.SysrootDir.Replace('\\', '/');
+                args.AddRange(new[] { "-I", $"{sr}/usr/include" });
+            }
+            args.AddRange(new[] { "-c", cpp, "-o", obj });
             RunProcess(paths.ZigExe, args, paths.ProjectRoot);
         }
 
@@ -320,14 +325,12 @@ public static class BuildPipeline
             var args = new List<string> { "c++" };
             if (target == "miyoo")
             {
-                string sr = paths.SysrootDir.Replace('\\', '/');
                 args.AddRange(new[]
                 {
                     "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
                     "-DPV_CPU_ARCH_VERSION=5", "-DPV_COMPILER=1",
                     "-std=c++11", "-O2", "-fomit-frame-pointer", "-fno-exceptions", "-fno-rtti", "-fno-common", "-fno-PIC",
-                    "-ffunction-sections", "-fdata-sections",
-                    "-I", $"{sr}/usr/include"
+                    "-ffunction-sections", "-fdata-sections"
                 });
             }
             else
@@ -343,9 +346,14 @@ public static class BuildPipeline
                 "-I", comInc,
                 "-I", decInc,
                 "-I", comDecInc,
-                "-I", comSrc,
-                "-c", cpp, "-o", obj
+                "-I", comSrc
             });
+            if (target == "miyoo")
+            {
+                string sr = paths.SysrootDir.Replace('\\', '/');
+                args.AddRange(new[] { "-I", $"{sr}/usr/include" });
+            }
+            args.AddRange(new[] { "-c", cpp, "-o", obj });
             RunProcess(paths.ZigExe, args, paths.ProjectRoot);
         }
 
@@ -368,7 +376,6 @@ public static class BuildPipeline
         var args = new List<string> { "cc" };
         if (target == "miyoo")
         {
-            string sr = paths.SysrootDir.Replace('\\', '/');
             args.AddRange(new[]
             {
                 "-target", "arm-linux-musleabi", "-mcpu=arm926ej_s", "-marm", "-mfloat-abi=soft",
@@ -376,8 +383,7 @@ public static class BuildPipeline
                 "-fomit-frame-pointer", "-fno-common", "-fno-PIC",
                 "-ffunction-sections", "-fdata-sections",
                 "-D_POSIX_C_SOURCE=200809L", "-D_GNU_SOURCE=1", "-D_REENTRANT",
-                "-Wno-bitwise-op-parentheses", "-Wno-shift-op-parentheses",
-                "-I", $"{sr}/usr/include", "-I", $"{sr}/usr/include/SDL"
+                "-Wno-bitwise-op-parentheses", "-Wno-shift-op-parentheses"
             });
             if (isImageFile) args.Add("-Wno-macro-redefined");
         }
@@ -394,6 +400,11 @@ public static class BuildPipeline
             }
         }
         args.AddRange(new[] { "-I", paths.RuntimeDir });
+        if (target == "miyoo")
+        {
+            string sr = paths.SysrootDir.Replace('\\', '/');
+            args.AddRange(new[] { "-I", $"{sr}/usr/include", "-I", $"{sr}/usr/include/SDL" });
+        }
         return args;
     }
 
