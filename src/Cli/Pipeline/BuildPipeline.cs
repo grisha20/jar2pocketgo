@@ -28,8 +28,10 @@ public static class BuildPipeline
         (opts, keyOverrides) = ApplyQuirks(paths, info, opts);
         string slug = ConfigTemplates.Slugify(info.MidletName);
 
+        Console.WriteLine("[1/6] Preparing MIDP shims...");
         string shimsJar = EnsureMidpShims(paths, include3D: false);
         string? shims3DJar = info.Requires3D ? EnsureMidpShims(paths, include3D: true) : null;
+        Console.WriteLine("[2/6] Preparing native runtime...");
         string runtimeLib = EnsureRuntimeLib(paths, opts.Target);
         string amrLib = EnsureAmrLib(paths, opts.Target);
         string? runtime3DLib = info.Requires3D ? Ensure3DLib(paths, opts.Target) : null;
@@ -44,6 +46,7 @@ public static class BuildPipeline
 
         var utf8NoBom = new UTF8Encoding(false);
         // 1. Pack data.pak + icon.png + game.cfg
+        Console.WriteLine("[3/6] Packing data.pak & sanitizing JAR...");
         string pakPath = Path.Combine(gameDir, "data.pak");
         int pakCount = PakBuilder.BuildFromJar(opts.JarPath, pakPath);
         PakBuilder.ExtractOrGenerateIcon(opts.JarPath, info.IconPath, Path.Combine(gameDir, "icon.png"));
@@ -71,6 +74,7 @@ public static class BuildPipeline
         }, paths.ProjectRoot);
 
         // 4. TeaVM AOT -> C99
+        Console.WriteLine("[4/6] Running TeaVM AOT -> C99...");
         string cOutDir = Path.Combine(workDir, "c_out");
         Directory.CreateDirectory(cOutDir);
         int minHeap = Math.Clamp(Math.Min(2, opts.HeapMb), 1, opts.HeapMb);
@@ -99,6 +103,7 @@ public static class BuildPipeline
         TeaVmPostProcessor.Process(cOutDir);
 
         // 5. Compile TeaVM all.c and link with libmidp_sdl.a + libmidp_amr.a (+ libmidp_3d.a if 3D)
+        Console.WriteLine(opts.Target == "miyoo" ? "[5/6] Compiling ARM binary..." : "[5/6] Compiling host binary...");
         string outBin = CompileAndLinkTarget(
             paths, opts.Target, info.Requires3D,
             cOutDir, workDir, cfgHeader,
@@ -173,6 +178,7 @@ public static class BuildPipeline
         if (javaFiles.Length == 0) return jarOut;
         if (!NeedsRebuild(jarOut, javaFiles)) return jarOut;
 
+        Console.WriteLine($"  compiling {jarName}...");
         if (Directory.Exists(clsDir)) Directory.Delete(clsDir, recursive: true);
         Directory.CreateDirectory(clsDir);
 
@@ -224,6 +230,7 @@ public static class BuildPipeline
         if (!NeedsRebuild(libOut, cFiles.Concat(headers))) return libOut;
 
         CleanStaleArchive(objDir, libOut);
+        Console.WriteLine($"  compiling libmidp_sdl.a ({cFiles.Count} files)...");
         var objs = new List<string>();
         foreach (var c in cFiles)
         {
@@ -254,6 +261,7 @@ public static class BuildPipeline
         if (!NeedsRebuild(libOut, cppFiles.Concat(headers))) return libOut;
 
         CleanStaleArchive(objDir, libOut);
+        Console.WriteLine($"  compiling libmidp_3d.a ({cppFiles.Length} files)...");
         var objs = new List<string>();
         foreach (var cpp in cppFiles)
         {
@@ -308,6 +316,7 @@ public static class BuildPipeline
         if (!NeedsRebuild(libOut, cppFiles.Concat(headers))) return libOut;
 
         CleanStaleArchive(objDir, libOut);
+        Console.WriteLine($"  compiling libmidp_amr.a ({cppFiles.Length} files)...");
 
         string osclDir = Path.Combine(amrRoot, "oscl");
         string gsmBase = Path.Combine(amrRoot, "opencore", "codecs_v2", "audio", "gsm_amr");
@@ -318,8 +327,9 @@ public static class BuildPipeline
         string comDecInc = Path.Combine(gsmBase, "common", "dec", "include");
 
         var objs = new List<string>();
-        foreach (var cpp in cppFiles)
+        for (int i = 0; i < cppFiles.Length; i++)
         {
+            string cpp = cppFiles[i];
             string obj = Path.Combine(objDir, Path.GetFileNameWithoutExtension(cpp) + ".o");
             objs.Add(obj);
             var args = new List<string> { "c++" };
@@ -355,6 +365,8 @@ public static class BuildPipeline
             }
             args.AddRange(new[] { "-c", cpp, "-o", obj });
             RunProcess(paths.ZigExe, args, paths.ProjectRoot);
+            if ((i + 1) % 10 == 0 || i + 1 == cppFiles.Length)
+                Console.WriteLine($"  ... AMR {i + 1}/{cppFiles.Length}");
         }
 
         var arArgs = new List<string> { "ar", "rcs", libOut };
@@ -453,6 +465,7 @@ public static class BuildPipeline
                 args.AddRange(new[] { "-ldl", "-lpthread", "-lm" });
             args.AddRange(new[] { "-o", outExe });
             RunProcess(paths.ZigExe, args, paths.ProjectRoot);
+            Console.WriteLine("[6/6] Finalizing host binary...");
             return outExe;
         }
         else
@@ -500,6 +513,7 @@ public static class BuildPipeline
                 "-dynamic-linker", paths.DynamicLinker, "-s",
                 "-o", outElf.Replace('\\', '/')
             });
+            Console.WriteLine("[6/6] Linking Miyoo ELF...");
             RunProcess(paths.ZigExe, ldArgs, paths.ProjectRoot);
             return outElf;
         }

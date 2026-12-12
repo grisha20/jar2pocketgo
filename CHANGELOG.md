@@ -3,7 +3,7 @@
 ## v0.2.12 — 2026-12-12
 
 ### GUI Progress Bar & Timer, Dynamic MiyooCFW `shared-musl`/`shared-uclibc` CI & `<endian.h>` Fix (GitHub Issue #1)
-- **GUI live progress bar & elapsed timer (`scripts/jar2pocketgo_gui.py`):** added a `ttk.Progressbar` and live `M:SS` elapsed timer below the action bar, switching between determinate download percentage/MB (`setup_sdk.py`) and animated stage indicators during SDK extraction, symlink repair, JAR inspection, and compilation.
+- **GUI live progress bar, build stages & elapsed timer (`scripts/jar2pocketgo_gui.py`, `src/Cli/Pipeline/BuildPipeline.cs`):** added a `ttk.Progressbar` and live `M:SS` elapsed timer below the action bar showing determinate `%`/MB progress during SDK downloads (`setup_sdk.py`), step-by-step `[1/6]`–`[6/6]` progress (including native runtime/codec sub-progress during cold builds) from `BuildPipeline`, and animated activity indicators for extraction and inspection.
 - **Fixed `musl` sysroot `<endian.h>` & include order (`src/Cli/Pipeline/BuildPipeline.cs`):** ordered project include paths (`src/Runtime/`, `opencore-amr`) ahead of Miyoo sysroot `-I` dirs so sysroot headers never shadow project headers (e.g. `typedef.h`) while still overriding Zig's bundled `musl 1.2` headers on uClibc, and suppressed `-Wbitwise-op-parentheses` / `-Wshift-op-parentheses` for `musl` `<endian.h>` under `-Werror`.
 - **Dynamic MiyooCFW Docker SDK CI matrix (`.github/workflows/ci.yml`):** updated Linux CI to compile and link `test-suite --target miyoo` and verify ARM little-endian ELF headers and dynamic linkers against both `miyoocfw/toolchain-shared-uclibc:latest` (`ld-uClibc`) and `miyoocfw/toolchain-shared-musl:latest` (`ld-musl`).
 

@@ -21,6 +21,8 @@ from typing import Dict, List, Optional
 
 DOWNLOAD_PCT_RE = re.compile(r"\.\.\.\s+(\d{1,3})%\s*\(([^)]+)\)")
 DOWNLOAD_MB_RE = re.compile(r"\.\.\.\s+([\d.]+\s+MB\s+downloaded)", re.IGNORECASE)
+STAGE_RE = re.compile(r"\[(\d+)/(\d+)\]\s*(.+)")
+AMR_PROG_RE = re.compile(r"\.\.\.\s+AMR\s+(\d+)/(\d+)")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -308,6 +310,15 @@ class Jar2PocketGoApp(tk.Tk):
             return f"{hrs}:{mins:02d}:{secs:02d}"
         return f"{mins}:{secs:02d}"
 
+    def _set_progress_determinate(self, value: int, detail: str) -> None:
+        val = min(100, max(0, value))
+        if self.progress_mode != "determinate":
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate")
+            self.progress_mode = "determinate"
+        self.progress_bar["value"] = val
+        self.progress_detail = detail
+
     def _set_progress_indeterminate(self, detail: str) -> None:
         if self.progress_mode != "indeterminate":
             self.progress_bar.stop()
@@ -319,13 +330,8 @@ class Jar2PocketGoApp(tk.Tk):
     def _update_progress_from_line(self, line: str) -> None:
         m = DOWNLOAD_PCT_RE.search(line)
         if m:
-            pct = min(100, max(0, int(m.group(1))))
-            if self.progress_mode != "determinate":
-                self.progress_bar.stop()
-                self.progress_bar.configure(mode="determinate")
-                self.progress_mode = "determinate"
-            self.progress_bar["value"] = pct
-            self.progress_detail = f"{pct}% ({m.group(2)})"
+            pct = int(m.group(1))
+            self._set_progress_determinate(pct, f"{pct}% ({m.group(2)})")
             return
 
         m_mb = DOWNLOAD_MB_RE.search(line)
@@ -333,10 +339,28 @@ class Jar2PocketGoApp(tk.Tk):
             self._set_progress_indeterminate(m_mb.group(1))
             return
 
-        low = line.strip().lower()
+        m_stage = STAGE_RE.search(line)
+        if m_stage:
+            k = int(m_stage.group(1))
+            n = max(1, int(m_stage.group(2)))
+            pct = min(95, int(k * 100 / (n + 1)))
+            self._set_progress_determinate(pct, f"[{k}/{n}] {m_stage.group(3).strip()}")
+            return
+
+        m_amr = AMR_PROG_RE.search(line)
+        if m_amr:
+            done = int(m_amr.group(1))
+            total = max(1, int(m_amr.group(2)))
+            self._set_progress_determinate(28 + int(done * 12 / total), f"[2/6] AMR codec ({done}/{total})")
+            return
+
+        stripped = line.strip()
+        low = stripped.lower()
         if not low:
             return
-        if "[setup] downloading" in low:
+        if low.startswith("compiling libmidp_") or low.startswith("compiling midp"):
+            self.progress_detail = f"[2/6] {stripped}" if self.progress_mode == "determinate" else stripped
+        elif "[setup] downloading" in low:
             self._set_progress_indeterminate("Downloading SDK...")
         elif "[setup] extracting" in low:
             self._set_progress_indeterminate("Extracting SDK...")
@@ -345,11 +369,9 @@ class Jar2PocketGoApp(tk.Tk):
         elif "[build_game]" in low:
             self._set_progress_indeterminate("Building...")
         elif "synthesized" in low:
-            self._set_progress_indeterminate("Patching stubs...")
-        elif "teavm" in low:
-            self._set_progress_indeterminate("TeaVM AOT...")
+            self.progress_detail = "[3/6] Patching stubs..." if self.progress_mode == "determinate" else "Patching stubs..."
         elif "[jar2pocketgo] built" in low:
-            self._set_progress_indeterminate("Finalizing...")
+            self._set_progress_determinate(98, "Finalizing...")
 
     def _set_busy(self, busy: bool, status: str) -> None:
         self.busy = busy
