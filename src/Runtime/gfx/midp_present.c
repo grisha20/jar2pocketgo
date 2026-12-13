@@ -31,6 +31,43 @@ static int32_t g_border_clear_frames = 2;
 static bool g_prev_overlay_open = false;
 static uint8_t g_prev_debug_hud = 0;
 
+static inline uint32_t pack_pair16(uint16_t a, uint16_t b) {
+    return (uint32_t)a | ((uint32_t)b << 16);
+}
+
+static inline void store_tile8x8(uint16_t *dst_fb, int32_t by, int32_t bx, const uint16_t tile[8][8]) {
+    uint32_t *drow = (uint32_t *)(dst_fb + (size_t)by * MIDP_HW_WIDTH + (size_t)bx);
+    for (int32_t c = 0; c < 8; c++) {
+        const uint16_t *tr = tile[c];
+        drow[0] = pack_pair16(tr[0], tr[1]);
+        drow[1] = pack_pair16(tr[2], tr[3]);
+        drow[2] = pack_pair16(tr[4], tr[5]);
+        drow[3] = pack_pair16(tr[6], tr[7]);
+        drow += (MIDP_HW_WIDTH >> 1);
+    }
+}
+
+/* Cache-friendly 8x8 tiled 90-deg handheld rotation for native 240x320 -> 320x240:
+   dst(x, y) = src(vx = 239 - y, vy = x) = src[x * 240 + (239 - y)]. */
+static void blit_rot90_240x320_tiled(uint16_t *dst_fb, const uint16_t *src) {
+    uint16_t tile[8][8];
+    for (int32_t by = 0; by < 240; by += 8) {
+        for (int32_t bx = 0; bx < 320; bx += 8) {
+            const uint16_t *sp = src + (size_t)bx * 240u + (size_t)(232 - by);
+            for (int32_t r = 0; r < 8; r++) {
+#if defined(__GNUC__) || defined(__clang__)
+                __builtin_prefetch(sp + 480, 0, 0);
+#endif
+                for (int32_t c = 0; c < 8; c++) {
+                    tile[c][r] = sp[7 - c];
+                }
+                sp += 240;
+            }
+            store_tile8x8(dst_fb, by, bx, tile);
+        }
+    }
+}
+
 static inline uint16_t avg_rgb565_fast(uint16_t a, uint16_t b) {
     /* Exact branchless 50/50 RGB565 average; avg(a, a) == a */
     return (uint16_t)((a & b) + (((a ^ b) & 0xF7DEu) >> 1));
@@ -205,16 +242,28 @@ void midp_gfx_present(void) {
     g_prev_debug_hud = dbg_hud;
 
     if (g_scale_mode == MIDP_SCALE_ROTATE90) {
-        /* Standard vertical handheld rotation: hw (x, y) reads virtual (virt_w - 1 - sy, sx) */
-        for (int32_t y = 0; y < g_dst_h; y++) {
-            uint16_t sy = g_lut_y[y];
-            int32_t vx = g_virt_w - 1 - (int32_t)sy;
-            if (vx < 0) vx = 0;
-            if (vx >= g_virt_w) vx = g_virt_w - 1;
-            uint16_t *dst_row = dst_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
-            for (int32_t x = 0; x < g_dst_w; x++) {
-                uint16_t vy = g_lut_x[x];
-                dst_row[x] = scr->rgb565[(size_t)vy * (size_t)g_virt_w + (size_t)vx];
+        if (g_virt_w == 240 && g_virt_h == 320 &&
+            g_dst_x0 == 0 && g_dst_y0 == 0 &&
+            g_dst_w == MIDP_HW_WIDTH && g_dst_h == MIDP_HW_HEIGHT) {
+            if (direct_fb) {
+                /* Stage 8x8 tile stores in cached RAM, then stream linearly to uncached /dev/fb0 */
+                blit_rot90_240x320_tiled(g_hw_fb, scr->rgb565);
+                memcpy(dst_fb, g_hw_fb, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
+            } else {
+                blit_rot90_240x320_tiled(dst_fb, scr->rgb565);
+            }
+        } else {
+            /* Standard vertical handheld rotation: hw (x, y) reads virtual (virt_w - 1 - sy, sx) */
+            for (int32_t y = 0; y < g_dst_h; y++) {
+                uint16_t sy = g_lut_y[y];
+                int32_t vx = g_virt_w - 1 - (int32_t)sy;
+                if (vx < 0) vx = 0;
+                if (vx >= g_virt_w) vx = g_virt_w - 1;
+                uint16_t *dst_row = dst_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
+                for (int32_t x = 0; x < g_dst_w; x++) {
+                    uint16_t vy = g_lut_x[x];
+                    dst_row[x] = scr->rgb565[(size_t)vy * (size_t)g_virt_w + (size_t)vx];
+                }
             }
         }
     } else if (g_dst_x0 == 0 && g_dst_y0 == 0 &&

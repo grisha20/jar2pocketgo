@@ -29,13 +29,13 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 ```
 
 ### Возможности рантайма
-- **Нативный AOT без JVM:** TeaVM переводит байткод в компактный 16-битный **Thumb-1** (`all.c`), который линкуется с 32-битным целочисленным рантаймом **ARMv5TE (`-marm`)** (возврат памяти `MADV_DONTNEED`, сборка пула `MidpImage` при полном GC, zero-copy вывод в SDL framebuffer `present` и профилировщик `MIDP_PROFILE=1`).
+- **Нативный AOT без JVM:** TeaVM переводит байткод в компактный 16-битный **Thumb-1** (`all.c`), который линкуется с 32-битным целочисленным рантаймом **ARMv5TE (`-marm`)** (возврат памяти `MADV_DONTNEED`, сборка пула `MidpImage` при полном GC, прямой zero-copy вывод через `mmap(/dev/fb0)` с автофолбэком в `SDL_Flip` по `MIDP_NO_DIRECT_FB=1`, сброс Linux VT перед `SDL_Init` и профилировщик `MIDP_PROFILE=1`).
 - **Целочисленный софтверный 3D (`libmidp_3d.a`):** субпиксельный растеризатор `Q28.4`, трансформации в `Q16.16`, Z-буфер, перспективная коррекция и по-треугольные градиенты `TriGrads` без деления (`CLZ` + `rcp_q30` Ньютона — Рафсона), освещение в model-space (`M^T·L`), вершинный кэш на `4096` вершин, DDA-рёбра, `WRAP_CLAMP` и 9 быстрых PoT-конвейеров.
 - **3D и вендорные API:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (нативный скиннинг на ARMv5TE C++), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный `Loader` `.m3g` (с zlib), `Camera`, `Fog`, ключевая анимация.
   - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) нативная оценка треков и скиннинг на C++, дедупликация вершин (`g_vcache` + кэш бакетов), целочисленная тригонометрия `AffineTrans`, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
-  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 8-голосый целочисленный MIDI-синтезатор + WAV + AMR-NB (`opencore-amr`) + `playTone`.
-- **Портретные игры `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `FIT` и полноэкранный `ROT90` с автоповоротом крестовины.
+  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 12-голосый целочисленный MIDI-синтезатор + WAV + AMR-NB (`opencore-amr`) + `playTone`.
+- **Портретные игры `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `FIT` и кэш-тайловый 8×8 поворот `ROT90` (`PLD` префетч + линейный стрим в `/dev/fb0`) с автоповоротом крестовины.
 
 ---
 
@@ -43,21 +43,23 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 
 | Игра | Движок / API | Экран | PocketGo v1 | Примечания |
 | :--- | :--- | :--- | :--- | :--- |
-| **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 МБ RSS, 0 swap |
-| **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 МБ RSS |
-| **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 МГц, Q20 LUT + вершинный кэш |
-| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **20–25 FPS** | 696 МГц; 15–19 лагерь (костёр, 3 NPC), 33–37 земля |
-| **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 МБ ELF, [раскладка](examples/mecraft-pocketgo/) |
-| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–22 FPS** | Коридор 16–18, старт 21.7; нативный C++ скиннинг |
-| **Racing Time 2** | M3G (порт с LG GD330) | 240×320 | **3.1–10.8 FPS** | 1.16 МБ ELF, плотный трафик/город |
-| **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 МБ RSS, 0 swap |
-| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Упирается в кап 20 FPS в бою; C++ скиннинг и vcache |
-| **FIFA 11** | MIDP 2.0 | 320×240 | **60 FPS** | 8.2 МБ RSS, полная скорость |
-| **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **37–47 FPS** | 7.4 МБ RSS, пул IMG 607 КБ |
-| **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **31–32 FPS** | 5.9 МБ RSS |
-| **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 5.2 МБ RSS, 0 swap (лимит игры) |
+| **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **57–74 FPS** | 6.7 МБ RSS, `present 0.80 мс/к` (-49%) |
+| **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 5.8 МБ RSS, `present 0.98 мс/к` (-28%) |
+| **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **57–68 FPS** | 5.1 МБ RSS, `present 0.98 мс/к` (-32%) |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (мод ae-mods.ru) | 320×240 | **20–25 FPS** | 696 МГц; 19.2–19.7 Ур.1, 15–19 лагерь, 33–37 земля; `present -46%` |
+| **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 6.8 МБ RSS, `present 0.76 мс/к`, [раскладка](examples/mecraft-pocketgo/) |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–22 FPS** | Коридор 16–18, старт 21.7; меню `ROT90` 60 FPS (+25%) |
+| **Racing Time 2** | M3G (порт с LG GD330) | 240×320 | **3.1–10.8 FPS** | 8.5 МБ RSS, плотный трафик/город (`heapMb=12`) |
+| **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 36–50 FPS лёгкие сцены, 6.1 МБ RSS, `present 0.68 мс/к` (-46%) |
+| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Кап 20 FPS в бою (25 FPS меню), 6.0 МБ RSS |
+| **FIFA 11** | MIDP 2.0 | 320×240 | **60–70 FPS** | 8.0 МБ RSS, `present 0.55 мс/к` (-47%) |
+| **Aladdin 2: The New Adventure** | MIDP 2.0 + AMR-NB + MIDI | 320×240 | **49 FPS** | 5.1 МБ RSS, `present 1.23 мс/к` (-39%), полные SFX и MIDI |
+| **Revival 2** | MIDP 2.0 (Herocraft 4X) | 320×240 | **48–50 FPS** | 5.1 МБ RSS, `present 0.98 мс/к` |
+| **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **44–47 FPS** | 6.0 МБ RSS, `present 0.53 мс/к` (-45%) |
+| **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **25–32 FPS** | 4.0–5.9 МБ RSS, `present 1.74 мс/к` |
+| **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 4.5 МБ RSS, `present 1.63 мс/к` (лимит игры) |
 
-> Все 13 игр замерены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
+> Все 15 игр проверены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`, прямой `/dev/fb0`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
 
 ### Скриншоты
 

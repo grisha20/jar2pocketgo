@@ -29,13 +29,13 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 ```
 
 ### Runtime Highlights
-- **Native AOT, no JVM:** TeaVM compiles game bytecode to compact 16-bit **Thumb-1** (`all.c`) linked with a 32-bit **ARMv5TE (`-marm`)** fixed-point runtime (`MADV_DONTNEED` heap uncommit, GC-coupled `MidpImage` reclamation, direct zero-copy SDL framebuffer `present`, and env-gated `MIDP_PROFILE=1` telemetry).
+- **Native AOT, no JVM:** TeaVM compiles game bytecode to compact 16-bit **Thumb-1** (`all.c`) linked with a 32-bit **ARMv5TE (`-marm`)** fixed-point runtime (`MADV_DONTNEED` heap uncommit, GC-coupled `MidpImage` reclamation, direct `mmap(/dev/fb0)` zero-copy display output with automatic `SDL_Flip` fallback via `MIDP_NO_DIRECT_FB=1`, Linux VT reset before `SDL_Init`, and env-gated `MIDP_PROFILE=1` telemetry).
 - **Fixed-point software 3D (`libmidp_3d.a`):** `Q28.4` subpixel rasterizer, `Q16.16` transforms, Z-buffer, division-free `CLZ` + Newton–Raphson `rcp_q30` projection & `TriGrads`, model-space lighting (`M^T·L`), `4096`-entry vertex cache, DDA edge stepping, `WRAP_CLAMP`, and 9 PoT texture fast paths.
 - **3D & Vendor APIs:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (native ARMv5TE C++ skeletal skinning), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, binary `.m3g` `Loader` (zlib), `Camera`, `Fog`, keyframe animation.
   - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) native C++ track eval & skeletal skinning, vertex deduplication (`g_vcache` + bucket cache), integer `AffineTrans` trig, 8-bit BMP colorkey/opaque split, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
-  - **2D & Audio:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` saves), 8-voice integer MIDI synth + WAV + AMR-NB (`opencore-amr`) + `playTone`.
-- **Portrait 240×320 games:** contrast-preserving 2×2 RGB565 downscale (`FIT`) and full-screen `ROT90` with automatic D-Pad rotation.
+  - **2D & Audio:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), `RecordStore` (`RMS0` saves), 12-voice integer MIDI synth + WAV + AMR-NB (`opencore-amr`) + `playTone`.
+- **Portrait 240×320 games:** contrast-preserving 2×2 RGB565 downscale (`FIT`) and cache-tiled 8×8 `ROT90` (`PLD` prefetch + linear `/dev/fb0` stream) with automatic D-Pad rotation.
 
 ---
 
@@ -43,21 +43,23 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 
 | Game | Engine / API | Res | PocketGo v1 | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **65–69 FPS** | 6.7 MB RSS, 0 swap |
-| **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 6.0 MB RSS |
-| **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **49–56 FPS** | 702 MHz, Q20 LUT + vertex cache |
-| **S.T.A.L.K.E.R. Mobile HD** | M3G (ae-mods.ru HD mod) | 320×240 | **20–25 FPS** | 696 MHz; 15–19 campfire (3 NPCs), 33–37 open terrain |
-| **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 1.27 MB ELF, [controls](examples/mecraft-pocketgo/) |
-| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–22 FPS** | Corridor 16–18, start 21.7; native C++ skinning |
-| **Racing Time 2** | M3G (LG GD330 port) | 240×320 | **3.1–10.8 FPS** | 1.16 MB ELF, dense city geometry |
-| **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 5.9 MB RSS, 0 swap |
-| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Hits 20 FPS combat cap; native C++ skinning & vcache |
-| **FIFA 11** | MIDP 2.0 | 320×240 | **60 FPS** | 8.2 MB RSS, full speed |
-| **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **37–47 FPS** | 7.4 MB RSS, 607 KB IMG pool |
-| **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **31–32 FPS** | 5.9 MB RSS |
-| **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 5.2 MB RSS, 0 swap (game cap) |
+| **Galaxy on Fire 2** | M3G (Fishlabs ABYSS) | 320×240 | **57–74 FPS** | 6.7 MB RSS, `present 0.80 ms/f` (-49%) |
+| **Deep 3D: Submarine Odyssey** | M3G (Fishlabs ABYSS) | 320×240 | **59–70 FPS** | 5.8 MB RSS, `present 0.98 ms/f` (-28%) |
+| **Rally Master Pro 3D** | M3G (Fishlabs ABYSS) | 320×240 | **57–68 FPS** | 5.1 MB RSS, `present 0.98 ms/f` (-32%) |
+| **S.T.A.L.K.E.R. Mobile HD** | M3G (ae-mods.ru HD mod) | 320×240 | **20–25 FPS** | 696 MHz; 19.2–19.7 Lv1, 15–19 campfire, 33–37 terrain; `present -46%` |
+| **MeCraft 2.2** | M3G | 320×240 | **25–33 FPS** | 6.8 MB RSS, `present 0.76 ms/f`, [controls](examples/mecraft-pocketgo/) |
+| **Tomb Raider: Underworld** | M3G (`SkinnedMesh`) | 360×400 | **16–22 FPS** | Corridor 16–18, start 21.7; `ROT90` menu 60 FPS (+25%) |
+| **Racing Time 2** | M3G (LG GD330 port) | 240×320 | **3.1–10.8 FPS** | 8.5 MB RSS, dense city geometry (`heapMb=12`) |
+| **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 36–50 FPS light scenes, 6.1 MB RSS, `present 0.68 ms/f` (-46%) |
+| **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Hits 20 FPS combat cap (25 FPS menu), 6.0 MB RSS |
+| **FIFA 11** | MIDP 2.0 | 320×240 | **60–70 FPS** | 8.0 MB RSS, `present 0.55 ms/f` (-47%) |
+| **Aladdin 2: The New Adventure** | MIDP 2.0 + AMR-NB + MIDI | 320×240 | **49 FPS** | 5.1 MB RSS, `present 1.23 ms/f` (-39%), full SFX/MIDI |
+| **Revival 2** | MIDP 2.0 (Herocraft 4X) | 320×240 | **48–50 FPS** | 5.1 MB RSS, `present 0.98 ms/f` |
+| **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **44–47 FPS** | 6.0 MB RSS, `present 0.53 ms/f` (-45%) |
+| **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **25–32 FPS** | 4.0–5.9 MB RSS, `present 1.74 ms/f` |
+| **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 4.5 MB RSS, `present 1.63 ms/f` (game cap) |
 
-> Measured on real **BittBoy PocketGo v1** hardware (`MiyooCFW 2.0.0-beta`, `696–720 MHz`); `01`–`07` synthetic regression suite passes **7/7** on both `--target host` and `--target miyoo`. Note: *S.T.A.L.K.E.R. Mobile HD* above is the fan-made `ae-mods.ru` HD mod, not the original low-res release.
+> All 15 games verified on real **BittBoy PocketGo v1** hardware (`MiyooCFW 2.0.0-beta`, `696–720 MHz`, direct `/dev/fb0`); `01`–`07` synthetic regression suite passes **7/7** on both `--target host` and `--target miyoo`. Note: *S.T.A.L.K.E.R. Mobile HD* above is the fan-made `ae-mods.ru` HD mod, not the original low-res release.
 
 ### Screenshots
 

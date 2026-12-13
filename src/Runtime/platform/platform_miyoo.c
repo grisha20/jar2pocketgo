@@ -7,8 +7,18 @@
 
 #include <SDL/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/kd.h>
+#include <linux/vt.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#endif
 
 static SDL_Surface *g_screen = NULL;
 static int32_t g_hw_w = 320;
@@ -16,6 +26,93 @@ static int32_t g_hw_h = 240;
 static bool g_headless = false;
 static bool g_audio_open = false;
 static MidpAudioCallback g_audio_cb = NULL;
+
+#if defined(__linux__)
+static int g_fb_fd = -1;
+static uint8_t *g_fb_map = NULL;
+static size_t g_fb_len = 0;
+static uint16_t *g_fb_pixels = NULL;
+static bool g_fb_atexit_reg = false;
+
+static void fb_direct_shutdown(void) {
+    if (g_fb_map != NULL) {
+        munmap(g_fb_map, g_fb_len);
+        g_fb_map = NULL;
+        g_fb_len = 0;
+        g_fb_pixels = NULL;
+    }
+    if (g_fb_fd >= 0) {
+        close(g_fb_fd);
+        g_fb_fd = -1;
+    }
+}
+
+static void miyoo_reset_vt(void) {
+    /* Reset Linux VT / keyboard mode before SDL_Init so an earlier abnormal
+     * exit (SIGABRT/SIGKILL) never leaves tty locked in KD_GRAPHICS / K_RAW. */
+    int tty = open("/dev/tty0", O_RDWR);
+    if (tty < 0) tty = open("/dev/tty", O_RDWR);
+    if (tty >= 0) {
+        (void)ioctl(tty, VT_UNLOCKSWITCH, 1);
+        (void)ioctl(tty, KDSETMODE, KD_TEXT);
+        (void)ioctl(tty, KDSKBMODE, K_XLATE);
+        close(tty);
+    }
+}
+
+static bool fb_direct_init(void) {
+    if (g_fb_pixels != NULL) return true;
+    const char *disable_env = getenv("MIDP_NO_DIRECT_FB");
+    if (disable_env && disable_env[0] == '1') {
+        fprintf(stderr, "[jar2pocketgo:FB] direct /dev/fb0 disabled by MIDP_NO_DIRECT_FB=1\n");
+        return false;
+    }
+
+    int fd = open("/dev/fb0", O_RDWR);
+    if (fd < 0) return false;
+
+    struct fb_fix_screeninfo finfo;
+    struct fb_var_screeninfo vinfo;
+    memset(&finfo, 0, sizeof(finfo));
+    memset(&vinfo, 0, sizeof(vinfo));
+    if (ioctl(fd, FBIOGET_FSCREENINFO, &finfo) != 0 ||
+        ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) != 0) {
+        close(fd);
+        return false;
+    }
+
+    size_t row_bytes = (size_t)g_hw_w * 2u;
+    size_t offset = (size_t)vinfo.yoffset * (size_t)finfo.line_length +
+                    (size_t)vinfo.xoffset * 2u;
+    size_t frame_bytes = (size_t)g_hw_h * (size_t)finfo.line_length;
+    if (vinfo.xres != (uint32_t)g_hw_w || vinfo.yres != (uint32_t)g_hw_h ||
+        vinfo.bits_per_pixel != 16u || finfo.line_length != (uint32_t)row_bytes ||
+        (offset & 3u) != 0u ||
+        offset + frame_bytes > (size_t)finfo.smem_len) {
+        close(fd);
+        return false;
+    }
+
+    void *map = mmap(NULL, (size_t)finfo.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) {
+        close(fd);
+        return false;
+    }
+
+    g_fb_fd = fd;
+    g_fb_map = (uint8_t *)map;
+    g_fb_len = (size_t)finfo.smem_len;
+    g_fb_pixels = (uint16_t *)(g_fb_map + offset);
+    if (!g_fb_atexit_reg) {
+        atexit(fb_direct_shutdown);
+        g_fb_atexit_reg = true;
+    }
+    fprintf(stderr, "[jar2pocketgo:FB] direct /dev/fb0 active (%ux%u@16bpp stride=%u yoff=%u)\n",
+            (unsigned)vinfo.xres, (unsigned)vinfo.yres,
+            (unsigned)finfo.line_length, (unsigned)vinfo.yoffset);
+    return true;
+}
+#endif
 
 static bool map_sdl_key(SDLKey sym, MidpPhysicalButton *out_btn) {
     switch (sym) {
@@ -43,6 +140,9 @@ bool midp_plat_init(const char *window_title, int32_t hw_w, int32_t hw_h, bool h
     g_headless = headless;
     if (headless) return true;
 
+#if defined(__linux__)
+    miyoo_reset_vt();
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) < 0) {
         midp_diag_log("SDL", SDL_GetError());
         if (SDL_Init(SDL_INIT_VIDEO) < 0) {
@@ -61,11 +161,17 @@ bool midp_plat_init(const char *window_title, int32_t hw_w, int32_t hw_h, bool h
         midp_diag_log("SDL_VID", SDL_GetError());
         return false;
     }
+#if defined(__linux__)
+    (void)fb_direct_init();
+#endif
     return true;
 }
 
 void midp_plat_shutdown(void) {
     midp_plat_audio_stop();
+#if defined(__linux__)
+    fb_direct_shutdown();
+#endif
     if (!g_headless) {
         SDL_Quit();
     }
@@ -73,7 +179,24 @@ void midp_plat_shutdown(void) {
 }
 
 void midp_plat_blit_rgb565(const uint16_t *pixels, int32_t width, int32_t height) {
-    if (g_headless || !g_screen || !pixels) return;
+    if (g_headless || !pixels) return;
+#if defined(__linux__)
+    if (g_fb_pixels != NULL) {
+        int32_t copy_w = (width < g_hw_w) ? width : g_hw_w;
+        int32_t copy_h = (height < g_hw_h) ? height : g_hw_h;
+        if (copy_w == width && copy_w == g_hw_w) {
+            memcpy(g_fb_pixels, pixels, (size_t)copy_h * (size_t)g_hw_w * sizeof(uint16_t));
+        } else {
+            for (int32_t y = 0; y < copy_h; y++) {
+                memcpy(g_fb_pixels + (size_t)y * (size_t)g_hw_w,
+                       pixels + (size_t)y * (size_t)width,
+                       (size_t)copy_w * sizeof(uint16_t));
+            }
+        }
+        return;
+    }
+#endif
+    if (!g_screen) return;
     if (SDL_MUSTLOCK(g_screen)) {
         if (SDL_LockSurface(g_screen) < 0) return;
     }
@@ -96,7 +219,14 @@ void midp_plat_blit_rgb565(const uint16_t *pixels, int32_t width, int32_t height
 }
 
 uint16_t *midp_plat_lock_fb(int32_t *out_pitch_pixels) {
-    if (g_headless || !g_screen || !g_screen->format ||
+    if (g_headless) return NULL;
+#if defined(__linux__)
+    if (g_fb_pixels != NULL) {
+        if (out_pitch_pixels) *out_pitch_pixels = g_hw_w;
+        return g_fb_pixels;
+    }
+#endif
+    if (!g_screen || !g_screen->format ||
         g_screen->w != g_hw_w || g_screen->h != g_hw_h ||
         g_screen->format->BitsPerPixel != 16 || (g_screen->pitch & 3) != 0) {
         return NULL;
@@ -109,7 +239,13 @@ uint16_t *midp_plat_lock_fb(int32_t *out_pitch_pixels) {
 }
 
 void midp_plat_unlock_and_flip(void) {
-    if (g_headless || !g_screen) return;
+    if (g_headless) return;
+#if defined(__linux__)
+    if (g_fb_pixels != NULL) {
+        return;
+    }
+#endif
+    if (!g_screen) return;
     if (SDL_MUSTLOCK(g_screen)) {
         SDL_UnlockSurface(g_screen);
     }

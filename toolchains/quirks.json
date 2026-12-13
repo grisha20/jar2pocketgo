@@ -108,6 +108,15 @@
       }
     },
     {
+      "name": "Racing Time 2 M3G",
+      "matchMidletClass": "rt2.RT2Midlet",
+      "matchNameContains": "Racing Time 2",
+      "screen": "240x320",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 12
+    },
+    {
       "name": "Siemens Softkeys",
       "matchApi": "Siemens",
       "softkeys": "siemens"

@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2.13 — 2026-12-13
+
+### Direct `mmap(/dev/fb0)` Presentation, 8×8-Tiled `ROT90` & VT Safety Reset
+- **Direct `mmap(/dev/fb0)` output (`src/Runtime/platform/platform_miyoo.c`):** maps `/dev/fb0` (`320×240@16bpp`) directly after `SDL_SetVideoMode` and writes straight into the active framebuffer page without calling `SDL_Flip` or `FBIOPAN_DISPLAY`, keeping SDL 1.2 for input, VT, and audio. Automatically falls back to `SDL_Flip` on geometry mismatch or when `MIDP_NO_DIRECT_FB=1` is set.
+- **8×8 cache-tiled `240×320 → 320×240` `ROT90` blitter (`src/Runtime/gfx/midp_present.c`):** added `blit_rot90_240x320_tiled` with `__builtin_prefetch` (`PLD`) and paired 32-bit writes, staging rotated tiles in cached RAM before a single linear `memcpy` into uncached `/dev/fb0` DMA-RAM to avoid write-buffer stalls on ARM926EJ-S.
+- **Linux VT reset before `SDL_Init` (`src/Runtime/platform/platform_miyoo.c`):** added `miyoo_reset_vt()` (`VT_UNLOCKSWITCH`, `KD_TEXT`, `K_XLATE`) so an earlier abnormal process exit (`SIGABRT`/`SIGKILL`) never leaves `/dev/tty` locked for subsequent SDL games.
+- **`Racing Time 2 M3G` profile (`toolchains/quirks.json`):** added `rt2.RT2Midlet` profile with `heapMb: 12` so dense 5.1 MB M3G resources load cleanly without TeaVM OOM.
+
+### Real PocketGo v1 Verification (`696 MHz`, `MIDP_PROFILE=1`, all 15 games + `revival_2_ru`)
+- **Present time cut by `28–49%` across the entire library:**
+  - *S.T.A.L.K.E.R. Mobile HD* (`320×240` 3D Level 1): `present` `3.12 → 1.69 ms/f` (`-46%`), `19.0 → 19.5 FPS` avg.
+  - *Tomb Raider: Underworld* (`ROT90` menu): `present` `12.64 → 8.42 ms/f` (`-4.22 ms/f`), `47.8 → 60.0 FPS` (`+25%`).
+  - *Galaxy on Fire 2*: `present` `1.58 → 0.80 ms/f` (`-49%`), `57–74 FPS`; *Rally Master Pro 3D*: `1.45 → 0.98 ms/f` (`-32%`), `57–68 FPS`; *Deep 3D*: `1.36 → 0.98 ms/f` (`-28%`); *Fly & Destroy 3D*: `1.26 → 0.68 ms/f` (`-46%`); *FIFA 11*: `1.03 → 0.55 ms/f` (`-47%`, `60–70 FPS`); *Miami Nights 2*: `0.97 → 0.53 ms/f` (`-45%`, `44–47 FPS`); *Aladdin 2*: `2.02 → 1.23 ms/f` (`-39%`, `49 FPS`); *Revival 2*: `48–50 FPS`, `0.98 ms/f`.
+- All 15 Tested Games + `revival_2_ru` verified crash-free with `[jar2pocketgo:FB] direct /dev/fb0 active`; `01`–`07` synthetic regression suite passes `7/7` on both `--target host` and `--target miyoo`.
+
 ## v0.2.12 — 2026-12-12
 
 ### GUI Progress Bar & Timer, Dynamic MiyooCFW `shared-musl`/`shared-uclibc` CI & `<endian.h>` Fix (GitHub Issue #1)
