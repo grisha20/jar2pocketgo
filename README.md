@@ -85,7 +85,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
     <td align="center" width="33%">
       <img src="docs/media/rally_master_pro.png" width="260" alt="Rally Master Pro 3D" /><br />
       <b>Rally Master Pro 3D</b><br />
-      <sub>M3G ABYSS · 49–56 FPS</sub>
+      <sub>M3G ABYSS · 57–68 FPS</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/media/deep_3d.png" width="260" alt="Deep 3D: Submarine Odyssey" /><br />
@@ -107,7 +107,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
     <td align="center" width="33%">
       <img src="docs/media/fly_and_destroy_3d.png" width="260" alt="Fly &amp; Destroy 3D" /><br />
       <b>Fly &amp; Destroy 3D</b><br />
-      <sub>Mascot Capsule v3 · 21–22 FPS</sub>
+      <sub>Mascot Capsule v3 · 21–22 FPS (36–50 light)</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/media/asphalt_4.png" width="260" alt="Asphalt 4 (S40)" /><br />
