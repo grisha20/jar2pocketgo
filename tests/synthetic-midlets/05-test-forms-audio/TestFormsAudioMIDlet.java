@@ -23,12 +23,34 @@ public class TestFormsAudioMIDlet extends MIDlet implements CommandListener {
             Manager.playTone(69, 40, 60);
             InputStream wav = getClass().getResourceAsStream("/beep.wav");
             if (wav != null) {
+                final int[] counts = new int[2];
                 Player pw = Manager.createPlayer(wav, "audio/x-wav");
+                pw.addPlayerListener(new PlayerListener() {
+                    @Override
+                    public void playerUpdate(Player p, String event, Object eventData) {
+                        if (PlayerListener.STARTED.equals(event)) {
+                            counts[0]++;
+                        } else if (PlayerListener.STOPPED.equals(event)) {
+                            counts[1]++;
+                            try {
+                                p.stop();
+                            } catch (Exception ignored) {}
+                        } else if (PlayerListener.CLOSED.equals(event)) {
+                            p.removePlayerListener(this);
+                        }
+                    }
+                });
                 pw.realize();
                 pw.prefetch();
                 pw.start();
+                pw.start();
                 pw.stop();
+                pw.stop();
+                pw.deallocate();
                 pw.close();
+                if (counts[0] != 1 || counts[1] != 1) {
+                    throw new RuntimeException("Unexpected PlayerListener counts: started=" + counts[0] + ", stopped=" + counts[1]);
+                }
             }
             InputStream mid = getClass().getResourceAsStream("/tune.mid");
             if (mid != null) {

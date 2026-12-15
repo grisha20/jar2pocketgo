@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.14 — 2026-12-15
+
+### `PlayerListener` Recursion Fix (GitHub Issue #3), CCW `ROT90` & Flicker-Free HUD
+- **Fixed `SIGSEGV` stack overflow on level startup in *Gothic 3: The Beginning* (`src/MidpShims/midp/javax/microedition/media/Manager.java`):** added JSR-135 state guards in `NativePlayer.stop()` (`handle <= 0 || getState() != STARTED`), `start()` (`handle <= 0 || getState() == STARTED`), `deallocate()`, and `close()`, and dispatched `notifyListeners()` over a synchronized snapshot array outside the lock so re-entrant `player.stop()` calls inside `PlayerListener.playerUpdate()` no longer trigger infinite recursion.
+- **Added re-entrant `PlayerListener` regression test (`tests/synthetic-midlets/05-test-forms-audio/TestFormsAudioMIDlet.java`):** verifies duplicate `start()`/`stop()` calls and re-entrant `p.stop()` inside `PlayerListener.STOPPED` fire each event strictly once.
+- **Oriented `ROT90` bottom-toward-D-Pad (`src/Runtime/gfx/midp_present.c`, `src/Runtime/input/midp_input.c`):** flipped `MIDP_SCALE_ROTATE90` (both `blit_rot90_240x320_tiled` and generic fallback) to 90° CCW so the game bottom sits at the D-Pad (`x = 0`) and top at `A/B/X/Y` (`x = 319`), matching `apply_dpad_rotation()` 1:1.
+- **Eliminated Debug HUD & `SELECT` overlay flicker under direct `/dev/fb0` (`src/Runtime/gfx/midp_present.c`):** stages HUD/overlay compositing in cached `g_hw_fb` (or only the top 10 HUD rows in 1:1 mode) before a single linear `memcpy` to `/dev/fb0`, avoiding scanout races and uncached DMA-RAM readbacks.
+- **Verified live on PocketGo v1 (`696 MHz`):** *Gothic 3: The Beginning* (`240×320`) runs past intro dialogues into Level 1 at **`58–60 FPS`** (`present 0.36–0.51 ms/f`, `0.69–0.73 ms/f` in `ROT90`, `4.3 MB RSS`) with crisp non-flickering HUD/overlay and matching `ROT90` D-Pad navigation; `01`–`07` test suite passes `7/7` (`host` & `miyoo`).
+
 ## v0.2.13 — 2026-12-13
 
 ### Direct `mmap(/dev/fb0)` Presentation, 8×8-Tiled `ROT90` & VT Safety Reset

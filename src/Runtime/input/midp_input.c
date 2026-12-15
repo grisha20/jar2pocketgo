@@ -265,6 +265,7 @@ static void handle_overlay_button(MidpPhysicalButton btn, bool pressed) {
     }
 }
 
+/* Matches ROT90 CCW presentation (game bottom at D-Pad left, game top at ABXY right) */
 static MidpPhysicalButton apply_dpad_rotation(MidpPhysicalButton btn, bool rotate90) {
     if (!rotate90) return btn;
     switch (btn) {

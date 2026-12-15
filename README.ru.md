@@ -53,13 +53,14 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 36–50 FPS лёгкие сцены, 6.1 МБ RSS, `present 0.68 мс/к` (-46%) |
 | **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Кап 20 FPS в бою (25 FPS меню), 6.0 МБ RSS |
 | **FIFA 11** | MIDP 2.0 | 320×240 | **60–70 FPS** | 8.0 МБ RSS, `present 0.55 мс/к` (-47%) |
+| **Gothic 3: The Beginning** | MIDP 2.0 (HandyGames) | 240×320 | **58–60 FPS** | 4.3 МБ RSS, `present 0.36–0.51 мс/к` (`0.7 мс/к` в `ROT90`) |
 | **Aladdin 2: The New Adventure** | MIDP 2.0 + AMR-NB + MIDI | 320×240 | **49 FPS** | 5.1 МБ RSS, `present 1.23 мс/к` (-39%), полные SFX и MIDI |
 | **Revival 2** | MIDP 2.0 (Herocraft 4X) | 320×240 | **48–50 FPS** | 5.1 МБ RSS, `present 0.98 мс/к` |
 | **Miami Nights 2** | Gameloft 2D (E71) | 320×240 | **44–47 FPS** | 6.0 МБ RSS, `present 0.53 мс/к` (-45%) |
 | **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **25–32 FPS** | 4.0–5.9 МБ RSS, `present 1.74 мс/к` |
 | **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 4.5 МБ RSS, `present 1.63 мс/к` (лимит игры) |
 
-> Все 15 игр проверены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`, прямой `/dev/fb0`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
+> Все 16 игр проверены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`, прямой `/dev/fb0`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
 
 ### Скриншоты
 

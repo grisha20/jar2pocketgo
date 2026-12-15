@@ -77,29 +77,38 @@ public final class Manager {
 
         @Override
         public void start() {
-            if (handle > 0) {
-                NativeBridge.cAudioStart(handle);
-                notifyListeners(PlayerListener.STARTED, Long.valueOf(0L));
+            if (handle <= 0 || getState() == STARTED) {
+                return;
             }
+            NativeBridge.cAudioStart(handle);
+            notifyListeners(PlayerListener.STARTED, Long.valueOf(0L));
         }
 
         @Override
         public void stop() {
-            if (handle > 0) {
-                NativeBridge.cAudioStop(handle);
-                notifyListeners(PlayerListener.STOPPED, Long.valueOf(0L));
+            if (handle <= 0 || getState() != STARTED) {
+                return;
+            }
+            NativeBridge.cAudioStop(handle);
+            notifyListeners(PlayerListener.STOPPED, Long.valueOf(0L));
+        }
+
+        @Override
+        public void deallocate() {
+            if (handle > 0 && getState() == STARTED) {
+                stop();
             }
         }
 
-        @Override public void deallocate() { stop(); }
-
         @Override
         public void close() {
-            if (handle > 0) {
-                NativeBridge.cAudioClose(handle);
-                handle = -1;
-                notifyListeners(PlayerListener.CLOSED, null);
+            if (handle <= 0) {
+                return;
             }
+            int h = handle;
+            handle = -1;
+            NativeBridge.cAudioClose(h);
+            notifyListeners(PlayerListener.CLOSED, null);
         }
 
         @Override public long setMediaTime(long now) { return 0L; }
@@ -113,13 +122,33 @@ public final class Manager {
 
         @Override
         public void addPlayerListener(PlayerListener l) {
-            if (l != null && !listeners.contains(l)) listeners.addElement(l);
+            if (l == null) return;
+            synchronized (listeners) {
+                if (!listeners.contains(l)) listeners.addElement(l);
+            }
         }
-        @Override public void removePlayerListener(PlayerListener l) { listeners.removeElement(l); }
+
+        @Override
+        public void removePlayerListener(PlayerListener l) {
+            if (l == null) return;
+            synchronized (listeners) {
+                listeners.removeElement(l);
+            }
+        }
 
         private void notifyListeners(String evt, Object data) {
-            for (int i = 0; i < listeners.size(); i++) {
-                listeners.elementAt(i).playerUpdate(this, evt, data);
+            PlayerListener[] snap;
+            synchronized (listeners) {
+                int n = listeners.size();
+                if (n == 0) return;
+                snap = new PlayerListener[n];
+                for (int i = 0; i < n; i++) {
+                    snap[i] = listeners.elementAt(i);
+                }
+            }
+            for (int i = 0; i < snap.length; i++) {
+                PlayerListener l = snap[i];
+                if (l != null) l.playerUpdate(this, evt, data);
             }
         }
 

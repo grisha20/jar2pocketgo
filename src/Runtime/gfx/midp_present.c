@@ -30,6 +30,7 @@ static bool g_lut_dirty = true;
 static int32_t g_border_clear_frames = 2;
 static bool g_prev_overlay_open = false;
 static uint8_t g_prev_debug_hud = 0;
+static bool g_prev_staged = false;
 
 static inline uint32_t pack_pair16(uint16_t a, uint16_t b) {
     return (uint32_t)a | ((uint32_t)b << 16);
@@ -47,19 +48,19 @@ static inline void store_tile8x8(uint16_t *dst_fb, int32_t by, int32_t bx, const
     }
 }
 
-/* Cache-friendly 8x8 tiled 90-deg handheld rotation for native 240x320 -> 320x240:
-   dst(x, y) = src(vx = 239 - y, vy = x) = src[x * 240 + (239 - y)]. */
+/* Cache-friendly 8x8 tiled 90-deg CCW handheld rotation (bottom toward D-Pad at x=0, top at x=319)
+   for native 240x320 -> 320x240: dst(x, y) = src(vx = y, vy = 319 - x) = src[(319 - x) * 240 + y]. */
 static void blit_rot90_240x320_tiled(uint16_t *dst_fb, const uint16_t *src) {
     uint16_t tile[8][8];
     for (int32_t by = 0; by < 240; by += 8) {
         for (int32_t bx = 0; bx < 320; bx += 8) {
-            const uint16_t *sp = src + (size_t)bx * 240u + (size_t)(232 - by);
+            const uint16_t *sp = src + (size_t)(312 - bx) * 240u + (size_t)by;
             for (int32_t r = 0; r < 8; r++) {
 #if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(sp + 480, 0, 0);
 #endif
                 for (int32_t c = 0; c < 8; c++) {
-                    tile[c][r] = sp[7 - c];
+                    tile[c][7 - r] = sp[c];
                 }
                 sp += 240;
             }
@@ -215,12 +216,22 @@ void midp_gfx_present(void) {
     if (locked_fb != NULL && !direct_fb) {
         midp_plat_unlock_and_flip();
     }
-    uint16_t *dst_fb = direct_fb ? locked_fb : g_hw_fb;
-
     bool overlay_open = midp_overlay_is_open();
     uint8_t dbg_hud = midp_core_debug_hud_enabled();
+    bool is_rot90_fast = (g_scale_mode == MIDP_SCALE_ROTATE90 &&
+                          g_virt_w == 240 && g_virt_h == 320 &&
+                          g_dst_x0 == 0 && g_dst_y0 == 0 &&
+                          g_dst_w == MIDP_HW_WIDTH && g_dst_h == MIDP_HW_HEIGHT);
+    bool is_1to1 = (g_scale_mode != MIDP_SCALE_ROTATE90 &&
+                    g_dst_x0 == 0 && g_dst_y0 == 0 &&
+                    g_dst_w == MIDP_HW_WIDTH && g_dst_h == MIDP_HW_HEIGHT &&
+                    g_virt_w == MIDP_HW_WIDTH && g_virt_h == MIDP_HW_HEIGHT);
+    bool stage_in_hw_fb = direct_fb && (is_rot90_fast || overlay_open || (dbg_hud && !is_1to1));
+    uint16_t *dst_fb = (direct_fb && !stage_in_hw_fb) ? locked_fb : g_hw_fb;
+
     bool has_borders = (g_dst_x0 > 0 || g_dst_y0 > 0 || g_dst_w < MIDP_HW_WIDTH || g_dst_h < MIDP_HW_HEIGHT);
-    if ((g_prev_overlay_open && !overlay_open) || (g_prev_debug_hud && !dbg_hud)) {
+    if ((g_prev_overlay_open && !overlay_open) || (g_prev_debug_hud && !dbg_hud) ||
+        (stage_in_hw_fb != g_prev_staged)) {
         g_border_clear_frames = 2;
     }
     if (has_borders && g_border_clear_frames > 0) {
@@ -240,36 +251,42 @@ void midp_gfx_present(void) {
     }
     g_prev_overlay_open = overlay_open;
     g_prev_debug_hud = dbg_hud;
+    g_prev_staged = stage_in_hw_fb;
 
+    bool hud_drawn = false;
     if (g_scale_mode == MIDP_SCALE_ROTATE90) {
-        if (g_virt_w == 240 && g_virt_h == 320 &&
-            g_dst_x0 == 0 && g_dst_y0 == 0 &&
-            g_dst_w == MIDP_HW_WIDTH && g_dst_h == MIDP_HW_HEIGHT) {
-            if (direct_fb) {
-                /* Stage 8x8 tile stores in cached RAM, then stream linearly to uncached /dev/fb0 */
-                blit_rot90_240x320_tiled(g_hw_fb, scr->rgb565);
-                memcpy(dst_fb, g_hw_fb, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
-            } else {
-                blit_rot90_240x320_tiled(dst_fb, scr->rgb565);
-            }
+        if (is_rot90_fast) {
+            /* Reads directly into dst_fb (= g_hw_fb when direct_fb) so HUD/overlay composite before /dev/fb0 push */
+            blit_rot90_240x320_tiled(dst_fb, scr->rgb565);
         } else {
-            /* Standard vertical handheld rotation: hw (x, y) reads virtual (virt_w - 1 - sy, sx) */
+            /* Vertical handheld rotation (bottom at D-Pad x=0): hw (x, y) reads virtual (sy, virt_h - 1 - sx) */
             for (int32_t y = 0; y < g_dst_h; y++) {
-                uint16_t sy = g_lut_y[y];
-                int32_t vx = g_virt_w - 1 - (int32_t)sy;
+                int32_t vx = (int32_t)g_lut_y[y];
                 if (vx < 0) vx = 0;
                 if (vx >= g_virt_w) vx = g_virt_w - 1;
                 uint16_t *dst_row = dst_fb + (size_t)(g_dst_y0 + y) * MIDP_HW_WIDTH + (size_t)g_dst_x0;
                 for (int32_t x = 0; x < g_dst_w; x++) {
-                    uint16_t vy = g_lut_x[x];
+                    int32_t vy = g_virt_h - 1 - (int32_t)g_lut_x[x];
+                    if (vy < 0) vy = 0;
+                    if (vy >= g_virt_h) vy = g_virt_h - 1;
                     dst_row[x] = scr->rgb565[(size_t)vy * (size_t)g_virt_w + (size_t)vx];
                 }
             }
         }
-    } else if (g_dst_x0 == 0 && g_dst_y0 == 0 &&
-               g_dst_w == MIDP_HW_WIDTH && g_dst_h == MIDP_HW_HEIGHT &&
-               g_virt_w == MIDP_HW_WIDTH && g_virt_h == MIDP_HW_HEIGHT) {
-        memcpy(dst_fb, scr->rgb565, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
+    } else if (is_1to1) {
+        if (direct_fb && dbg_hud && !overlay_open) {
+            /* Composite only the top 10 HUD rows in cached RAM to avoid scanout flicker and DMA-RAM reads */
+            size_t hud_px = (size_t)MIDP_HW_WIDTH * 10u;
+            size_t hud_bytes = hud_px * sizeof(uint16_t);
+            size_t rest_bytes = (size_t)MIDP_HW_WIDTH * (size_t)(MIDP_HW_HEIGHT - 10) * sizeof(uint16_t);
+            memcpy(g_hw_fb, scr->rgb565, hud_bytes);
+            draw_debug_hud(g_hw_fb);
+            memcpy(locked_fb, g_hw_fb, hud_bytes);
+            memcpy(locked_fb + hud_px, scr->rgb565 + hud_px, rest_bytes);
+            hud_drawn = true;
+        } else {
+            memcpy(dst_fb, scr->rgb565, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
+        }
     } else if (g_scale_mode != MIDP_SCALE_CENTER &&
                (g_dst_w < g_virt_w || g_dst_h < g_virt_h)) {
         /* Fast integer 2x2 contrast-preserving downscale so 1px bitmap fonts never fade/drop */
@@ -315,12 +332,17 @@ void midp_gfx_present(void) {
         }
     }
 
-    draw_debug_hud(dst_fb);
-    if (midp_overlay_is_open()) {
+    if (!hud_drawn) {
+        draw_debug_hud(dst_fb);
+    }
+    if (overlay_open) {
         midp_overlay_render(dst_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
     }
     uint32_t tb0 = prof ? midp_plat_ticks_ms() : 0u;
     if (direct_fb) {
+        if (stage_in_hw_fb) {
+            memcpy(locked_fb, g_hw_fb, (size_t)MIDP_HW_WIDTH * (size_t)MIDP_HW_HEIGHT * sizeof(uint16_t));
+        }
         midp_plat_unlock_and_flip();
     } else {
         midp_plat_blit_rgb565(g_hw_fb, MIDP_HW_WIDTH, MIDP_HW_HEIGHT);
