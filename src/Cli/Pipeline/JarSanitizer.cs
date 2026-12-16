@@ -284,6 +284,7 @@ public static class JarSanitizer
         var oldLoaderMrefs = new HashSet<int>();
         var oldForNameMrefs = new HashSet<int>();
         var oldNewInstanceMrefs = new HashSet<int>();
+        var oldTimeMrefs = new HashSet<int>();
         var fieldRefPatches = new List<(int NatPos, string NewName, ushort OldDescIdx)>();
 
         for (int i = 1; i < cpCount; i++)
@@ -304,6 +305,10 @@ public static class JarSanitizer
                 else if (cName == "java/lang/Class" && mName == "newInstance" && mDesc == "()Ljava/lang/Object;")
                 {
                     oldNewInstanceMrefs.Add(i);
+                }
+                else if (cName == "java/lang/System" && mName == "currentTimeMillis" && mDesc == "()J")
+                {
+                    oldTimeMrefs.Add(i);
                 }
             }
             else if (tag == 9 && fieldRenames.Count > 0)
@@ -395,7 +400,7 @@ public static class JarSanitizer
             BinaryPrimitives.WriteUInt16BigEndian(mutable.AsSpan(natPos, 2), newNatIdx);
         }
 
-        ushort newClassMref = 0, newLoaderMref = 0, newForNameMref = 0, newNewInstanceMref = 0;
+        ushort newClassMref = 0, newLoaderMref = 0, newForNameMref = 0, newNewInstanceMref = 0, newTimeMref = 0;
         if (oldClassMrefs.Count > 0 || oldLoaderMrefs.Count > 0 || oldForNameMrefs.Count > 0 || oldNewInstanceMrefs.Count > 0)
         {
             ushort pakClassIdx = AddU2Tag(7, AddUtf8("jar2pocketgo/PakResources"));
@@ -424,11 +429,19 @@ public static class JarSanitizer
                 newNewInstanceMref = AddU4Tag(10, pakClassIdx, AddNat(niName, niDesc));
             }
         }
+        if (oldTimeMrefs.Count > 0)
+        {
+            ushort rtClassIdx = AddU2Tag(7, AddUtf8("jar2pocketgo/MidpRuntime"));
+            ushort tmName = AddUtf8("coopCurrentTimeMillis");
+            ushort tmDesc = AddUtf8("()J");
+            newTimeMref = AddU4Tag(10, rtClassIdx, AddNat(tmName, tmDesc));
+        }
 
         int mp = methodsStart;
         bool patchedBranch = RewriteMethods(
             mutable, ref mp, cp, oldClassMrefs, newClassMref, oldLoaderMrefs, newLoaderMref,
-            oldForNameMrefs, newForNameMref, oldNewInstanceMrefs, newNewInstanceMref, ref rewrittenCount);
+            oldForNameMrefs, newForNameMref, oldNewInstanceMrefs, newNewInstanceMref,
+            oldTimeMrefs, newTimeMref, ref rewrittenCount);
 
         if (extraCp.Length == 0 && utf8Rewrites.Count == 0 && !patchedBranch &&
             fieldRefPatches.Count == 0 && fieldDeclPatches.Count == 0)
@@ -479,6 +492,7 @@ public static class JarSanitizer
                                        HashSet<int> oldLdr, ushort newLdr,
                                        HashSet<int> oldForName, ushort newForName,
                                        HashSet<int> oldNewInst, ushort newNewInst,
+                                       HashSet<int> oldTime, ushort newTime,
                                        ref int rewrittenCount)
     {
         bool patchedAny = false;
@@ -525,6 +539,11 @@ public static class JarSanitizer
                             {
                                 BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(codeStart + pc + 1, 2), newForName);
                                 rewrittenCount++;
+                                patchedAny = true;
+                            }
+                            else if (oldTime.Contains(targetIdx) && newTime != 0)
+                            {
+                                BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(codeStart + pc + 1, 2), newTime);
                                 patchedAny = true;
                             }
                         }

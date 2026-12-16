@@ -378,12 +378,22 @@ bool midp_runtime_init(const MidpRuntimeConfig *cfg) {
     if (!g_cfg.headless) {
         char log_path[512];
         join_path(log_path, sizeof(log_path), g_cfg.base_dir, "jar2pocketgo.log");
+        const char *env_log_stderr = getenv("MIDP_LOG_STDERR");
+        const char *env_verbose = getenv("MIDP_VERBOSE");
+        bool keep_stderr = (env_log_stderr && parse_bool_val(env_log_stderr)) ||
+                           (env_verbose && parse_bool_val(env_verbose));
 #ifndef _WIN32
-        if (freopen(log_path, "w", stderr) != NULL) {
+        if (keep_stderr) {
             setvbuf(stderr, NULL, _IONBF, 0);
+            g_diag_log = fopen(log_path, "w");
+        } else {
+            if (freopen(log_path, "w", stderr) != NULL) {
+                setvbuf(stderr, NULL, _IONBF, 0);
+            }
         }
         install_crash_handlers();
 #else
+        (void)keep_stderr;
         g_diag_log = fopen(log_path, "w");
 #endif
         midp_diag_log("BOOT", g_cfg.base_dir);

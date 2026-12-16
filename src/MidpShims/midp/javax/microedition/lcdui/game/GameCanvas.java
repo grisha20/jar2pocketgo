@@ -28,6 +28,7 @@ public abstract class GameCanvas extends Canvas {
     }
 
     public int getKeyStates() {
+        MidpRuntime.coopInputPoll();
         return NativeBridge.cInputGcStates();
     }
 

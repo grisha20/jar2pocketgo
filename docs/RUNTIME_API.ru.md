@@ -54,4 +54,5 @@
 * `MIDP_HEADLESS_KEYS="<frame>:<BTN>[:<dur>],..."` — нажать кнопку `BTN` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`) на кадре `<frame>` на `<dur>` кадров (по умолчанию `4`);
 * `MIDP_HEADLESS_SNAP_PREFIX=<prefix>` и `MIDP_HEADLESS_SNAPS="<f1>,<f2>,..."` — сохранять `<prefix>_<frame>.bmp` на заданных кадрах;
 * `MIDP_DUMP_BMP=<path.bmp>` — сохранение финального RGB-буфера перед завершением работы;
+* `MIDP_LOG_STDERR=1` / `MIDP_VERBOSE=1` — оставить вывод `stderr` прямо в терминал (без буферизации, с дублированием диагностик в `jar2pocketgo.log`) на Linux/Miyoo вместо перенаправления только в `jar2pocketgo.log`;
 * `MIDP_PROFILE=1` — включить профилировщик (ноль накладных расходов, если не задан): каждые 2 секунды пишет `[PROF]`-сводку (`fps`, `3d` + draws/tris, `drawrgb`, `present`/`blit`, `gc` через `InstrumentTeaVmGcProfiler`, `other`) в `stderr` / `jar2pocketgo.log`.

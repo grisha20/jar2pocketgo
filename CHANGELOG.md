@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.15 — 2026-12-16
+
+### Cooperative Busy-Wait Input Pump (GitHub Issue #4) & `MIDP_LOG_STDERR` (Issue #3)
+- **Fixed busy-wait loop hangs on TeaVM cooperative fibers (`src/MidpShims/cldc/jar2pocketgo/MidpRuntime.java`, `src/MidpShims/midp/javax/microedition/lcdui/game/GameCanvas.java`, `src/Cli/Pipeline/JarSanitizer.cs`):** rewrites game bytecode calls to `System.currentTimeMillis()` into non-suspending `MidpRuntime.coopCurrentTimeMillis()` and polls `MidpRuntime.coopInputPoll()` / `serviceRepaintsNow()` cleanly without suspending TeaVM's fiber stack. Prevents pure `while (System.currentTimeMillis() - t < N)` spin loops (`GameScreen.run()` in *2 Fast 2 Furious*) from starving SDL input, repaints, and clean window/`SELECT+START` exit.
+- **Added `MIDP_LOG_STDERR=1` / `MIDP_VERBOSE=1` terminal logging (`src/Runtime/core/midp_core.c`, `docs/RUNTIME_API.md`, `docs/RUNTIME_API.ru.md`):** keeps unbuffered `stderr` attached to the console on Linux/Miyoo while duplicating `midp_diag_log` output into `jar2pocketgo.log`, preserving terminal visibility of `[CRASH]` traces and `MIDP_PROFILE=1` output.
+- **Added busy-wait spin regression test & `2Fast 2Furious` `176×208` profile (`tests/synthetic-midlets/02-test-input-threads/TestThreadsMIDlet.java`, `toolchains/quirks.json`):** verifies `keyPressed()` delivery inside a pure `System.currentTimeMillis()` busy-wait loop with zero `sleep()`/`yield()`.
+- **Verified live on PocketGo v1 (`696 MHz`):** *2 Fast 2 Furious* (`176×208`) passes the language menu, main menu, and enters Miami street races at **`58–62 FPS`** (`present 0.37–0.62 ms/f`, `4.3 MB RSS`); synthetic `test-suite` passes `7/7` (`host` & `miyoo`).
+
 ## v0.2.14 — 2026-12-15
 
 ### `PlayerListener` Recursion Fix (GitHub Issue #3), CCW `ROT90` & Flicker-Free HUD

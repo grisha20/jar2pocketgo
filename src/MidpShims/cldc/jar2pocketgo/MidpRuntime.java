@@ -14,6 +14,10 @@ public final class MidpRuntime {
     private static volatile boolean dirty = true;
     private static int activeThreads = 1;
     private static final int[] keyPair = new int[2];
+    private static Thread mainLoopThread;
+    private static boolean inPump = false;
+    private static long lastPumpMs = 0L;
+    private static int timeCallsSincePump = 0;
 
     private MidpRuntime() {}
 
@@ -49,11 +53,36 @@ public final class MidpRuntime {
         if (activeThreads < 1) activeThreads = 1;
     }
 
+    private static void coopPumpAt(long nowMs) {
+        if (nowMs - lastPumpMs >= 16L) {
+            pumpOnce();
+        } else {
+            timeCallsSincePump = 0;
+        }
+    }
+
+    public static long coopCurrentTimeMillis() {
+        long now = System.currentTimeMillis();
+        if (running && !inPump && ++timeCallsSincePump >= 16) {
+            coopPumpAt(now);
+        }
+        return now;
+    }
+
+    public static void coopInputPoll() {
+        if (running && !inPump && ++timeCallsSincePump >= 16) {
+            coopPumpAt(System.currentTimeMillis());
+        }
+    }
+
     public static void serviceRepaintsNow() {
         if (!running) return;
+        if (!inPump && (System.currentTimeMillis() - lastPumpMs >= 12L)) {
+            pumpOnce();
+        }
         Display d = Display.getDisplay(activeMidlet);
         Displayable cur = d != null ? d.getCurrent() : null;
-        if (cur != null && dirty) {
+        if (cur != null && dirty && !inPump) {
             dirty = false;
             cur.internalRender();
             NativeBridge.cPresent();
@@ -61,31 +90,46 @@ public final class MidpRuntime {
     }
 
     public static void pumpOnce() {
-        if (NativeBridge.cTick() == 0) {
-            running = false;
-            return;
-        }
-        Display d = Display.getDisplay(activeMidlet);
-        if (d != null) {
-            Displayable cur = d.getCurrent();
-            while (NativeBridge.cInputPoll(Address.ofData(keyPair)) != 0) {
-                if (cur != null) {
-                    if (keyPair[1] == 2) cur.internalKeyRepeated(keyPair[0]);
-                    else cur.internalKeyEvent(keyPair[0], keyPair[1] != 0);
+        if (inPump) return;
+        inPump = true;
+        timeCallsSincePump = 0;
+        lastPumpMs = System.currentTimeMillis();
+        try {
+            if (NativeBridge.cTick() == 0) {
+                running = false;
+                if (Thread.currentThread() != mainLoopThread) {
+                    try {
+                        if (activeMidlet != null) activeMidlet.internalDestroyApp(true);
+                    } catch (Throwable ignored) {}
+                    NativeBridge.cShutdown();
+                }
+                return;
+            }
+            Display d = Display.getDisplay(activeMidlet);
+            if (d != null) {
+                Displayable cur = d.getCurrent();
+                while (NativeBridge.cInputPoll(Address.ofData(keyPair)) != 0) {
+                    if (cur != null) {
+                        if (keyPair[1] == 2) cur.internalKeyRepeated(keyPair[0]);
+                        else cur.internalKeyEvent(keyPair[0], keyPair[1] != 0);
+                    }
+                }
+                d.internalPumpSerially();
+                cur = d.getCurrent();
+                if (cur != null && dirty) {
+                    dirty = false;
+                    cur.internalRender();
+                    NativeBridge.cPresent();
                 }
             }
-            d.internalPumpSerially();
-            cur = d.getCurrent();
-            if (cur != null && dirty) {
-                dirty = false;
-                cur.internalRender();
-                NativeBridge.cPresent();
-            }
+            Runtime rt = Runtime.getRuntime();
+            int total = (int) rt.totalMemory();
+            int used = total - (int) rt.freeMemory();
+            NativeBridge.cReportHeap(used, total, activeThreads);
+        } finally {
+            inPump = false;
+            lastPumpMs = System.currentTimeMillis();
         }
-        Runtime rt = Runtime.getRuntime();
-        int total = (int) rt.totalMemory();
-        int used = total - (int) rt.freeMemory();
-        NativeBridge.cReportHeap(used, total, activeThreads);
     }
 
     public static boolean initNative(String title, int width, int height, int scaleMode,
@@ -106,9 +150,11 @@ public final class MidpRuntime {
         if (!initNative(title, width, height, scaleMode, softkeys, audio, midi, debugHud)) {
             return;
         }
+        mainLoopThread = Thread.currentThread();
         activeMidlet = midlet;
         running = true;
         dirty = true;
+        lastPumpMs = System.currentTimeMillis();
 
         try {
             NativeBridge.logOnce(10, "step: before startApp");

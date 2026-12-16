@@ -117,6 +117,14 @@
       "heapMb": 12
     },
     {
+      "name": "2 Fast 2 Furious",
+      "matchNameContains": "2Fast 2Furious",
+      "screen": "176x208",
+      "scale": "fit",
+      "softkeys": "nokia",
+      "heapMb": 4
+    },
+    {
       "name": "Siemens Softkeys",
       "matchApi": "Siemens",
       "softkeys": "siemens"

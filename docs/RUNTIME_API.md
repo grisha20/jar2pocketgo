@@ -56,4 +56,5 @@ The 2D runtime core is split into 6 **C99** modules (`-Wall -Wextra -Werror`) ta
 * `MIDP_HEADLESS_KEYS="<frame>:<BTN>[:<dur>],..."` — press `BTN` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`) on `<frame>` for `<dur>` frames (default `4`);
 * `MIDP_HEADLESS_SNAP_PREFIX=<prefix>` & `MIDP_HEADLESS_SNAPS="<f1>,<f2>,..."` — dump `<prefix>_<frame>.bmp` at specified frames;
 * `MIDP_DUMP_BMP=<path.bmp>` — dump the final framebuffer to BMP before exit;
+* `MIDP_LOG_STDERR=1` / `MIDP_VERBOSE=1` — keep `stderr` attached to the terminal (unbuffered, in addition to `jar2pocketgo.log`) on Linux/Miyoo instead of redirecting to `jar2pocketgo.log` alone;
 * `MIDP_PROFILE=1` — enable zero-overhead-when-off 2-second `[PROF]` breakdown (`fps`, `3d` + draws/tris, `drawrgb`, `present`/`blit`, `gc` via `InstrumentTeaVmGcProfiler`, and `other`) logged to `stderr` / `jar2pocketgo.log`.

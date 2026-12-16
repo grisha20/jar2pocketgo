@@ -8,10 +8,16 @@ public class TestThreadsMIDlet extends MIDlet {
         private volatile int workerA = 0;
         private volatile int workerB = 0;
         private volatile int keySeen = 0;
+        private volatile boolean busyKeyDelivered = false;
         private volatile boolean active = true;
 
         ThreadCanvas() {
             super(false);
+        }
+
+        @Override
+        protected void keyPressed(int keyCode) {
+            busyKeyDelivered = true;
         }
 
         void startWorkers() {
@@ -40,8 +46,15 @@ public class TestThreadsMIDlet extends MIDlet {
         }
 
         public void run() {
-            Graphics g = getGraphics();
             NativeBridge.cInputInjectPhys(4, 1); // Inject physical A press
+            long deadline = System.currentTimeMillis() + 250L;
+            while (!busyKeyDelivered && System.currentTimeMillis() < deadline) {
+                /* Spin purely on System.currentTimeMillis() without sleep/yield */
+            }
+            if (!busyKeyDelivered) {
+                throw new RuntimeException("Busy-wait System.currentTimeMillis() starved input pump!");
+            }
+            Graphics g = getGraphics();
             for (int f = 0; f < 30 && active; f++) {
                 int ks = getKeyStates();
                 if ((ks & FIRE_PRESSED) != 0) keySeen++;
