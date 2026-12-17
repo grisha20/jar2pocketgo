@@ -2,6 +2,7 @@
 #include "../core/midp_core.h"
 #include "../platform/midp_platform.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,7 +10,7 @@ extern void *amrnb_dec_init(void);
 extern void amrnb_dec_decode(void *state, const uint8_t *in, int16_t *out, int bfi);
 extern void amrnb_dec_exit(void *state);
 
-#define MAX_PLAYERS    16
+#define MAX_PLAYERS    32
 #define MAX_MIDI_VOICES 12
 #define MAX_MIDI_TRACKS 16
 
@@ -93,6 +94,7 @@ typedef struct AudioPlayer {
 
 static bool g_audio_enabled = true;
 static bool g_midi_enabled = true;
+static bool g_log_audio = false;
 static ToneVoice g_tone;
 static AudioPlayer g_players[MAX_PLAYERS];
 static uint32_t g_noise_lfsr = 0xACE1u;
@@ -493,6 +495,8 @@ bool midp_audio_init(bool enable_audio, bool enable_midi) {
     memset(g_players, 0, sizeof(g_players));
     g_audio_enabled = enable_audio;
     g_midi_enabled = enable_midi;
+    const char *la = getenv("MIDP_LOG_AUDIO");
+    g_log_audio = (la && la[0] == '1');
     if (!enable_audio) return true;
     return midp_plat_audio_start(MIDP_AUDIO_SAMPLE_RATE, MIDP_AUDIO_BUFFER_LEN, midp_audio_mix_s16);
 }
@@ -548,6 +552,10 @@ int32_t midp_audio_player_create(const uint8_t *data, int32_t len, const char *m
     if (pl->kind == MIDP_AUDIO_STUB && mime_type) {
         MIDP_LOG_ONCE("AUDIO", "Unsupported audio MIME/format, using safe stub player");
     }
+    if (g_log_audio) {
+        fprintf(stderr, "[AUDIO] create h=%d kind=%d len=%d mime=%s\n", slot + 1, (int)pl->kind, (int)len, mime_type ? mime_type : "(null)");
+        fflush(stderr);
+    }
     return slot + 1;
 }
 
@@ -577,16 +585,26 @@ void midp_audio_player_start(int32_t handle) {
     else if (pl->kind == MIDP_AUDIO_MIDI) midi_reset_playback(pl);
     pl->state = MIDP_PLAYER_STARTED;
     midp_plat_audio_unlock();
+    if (g_log_audio) {
+        fprintf(stderr, "[AUDIO] start h=%d kind=%d loop=%d vol=%d\n", handle, (int)pl->kind, (int)pl->loop_count, (int)pl->volume_0_100);
+        fflush(stderr);
+    }
 }
 
 void midp_audio_player_stop(int32_t handle) {
     int idx = handle - 1;
     if (idx < 0 || idx >= MAX_PLAYERS || !g_players[idx].in_use) return;
+    bool was_started = false;
     midp_plat_audio_lock();
     if (g_players[idx].state == MIDP_PLAYER_STARTED) {
         g_players[idx].state = MIDP_PLAYER_PREFETCHED;
+        was_started = true;
     }
     midp_plat_audio_unlock();
+    if (g_log_audio && was_started) {
+        fprintf(stderr, "[AUDIO] stop h=%d\n", handle);
+        fflush(stderr);
+    }
 }
 
 void midp_audio_player_close(int32_t handle) {

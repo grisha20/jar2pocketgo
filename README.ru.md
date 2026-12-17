@@ -34,7 +34,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 - **3D и вендорные API:**
   - **JSR-184 (M3G):** `World`, `Mesh`, `SkinnedMesh` (нативный скиннинг на ARMv5TE C++), `Sprite3D`, `VertexBuffer`, `TriangleStripArray`, бинарный `Loader` `.m3g` (с zlib), `Camera`, `Fog`, ключевая анимация.
   - **Mascot Capsule v3:** `.mbac` / `.mtra` (v2–v5) нативная оценка треков и скиннинг на C++, дедупликация вершин (`g_vcache` + кэш бакетов), целочисленная тригонометрия `AffineTrans`, раздельный opaque/colorkey декодер 8-bit BMP, `renderFigure`, `drawCommandList`, `renderPrimitives` (`BLEND_HALF`/`ADD`/`SUB`, backface culling).
-  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI), Nokia UI (`FullCanvas`, `DirectGraphics`), сохранения `RecordStore` (`RMS0`), 12-голосый целочисленный MIDI-синтезатор + WAV + AMR-NB (`opencore-amr`) + `playTone`.
+  - **2D и звук:** MIDP 1.0/2.0 (`Canvas`, `GameCanvas`, `Graphics`, LCDUI вкл. `CustomItem`), Nokia UI (`FullCanvas`, `DirectGraphics`, `Sound` OTT `FORMAT_TONE`), сохранения `RecordStore` (`RMS0`), 12-голосый целочисленный MIDI-синтезатор + WAV + AMR-NB (`opencore-amr`) + `playTone`.
 - **Портретные игры `240×320`:** контраст-сохраняющий downscale 2×2 в режиме `FIT` и кэш-тайловый 8×8 поворот `ROT90` (`PLD` префетч + линейный стрим в `/dev/fb0`) с автоповоротом крестовины.
 
 ---
@@ -54,6 +54,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Кап 20 FPS в бою (25 FPS меню), 6.0 МБ RSS |
 | **FIFA 11** | MIDP 2.0 | 320×240 | **60–70 FPS** | 8.0 МБ RSS, `present 0.55 мс/к` (-47%) |
 | **Ghouls N Ghosts** | MIDP 2.0 (Capcom) | 240×320 | **99–100 FPS** | 5.6 МБ RSS, `present 1.5–1.7 мс/к`, 113–116 FPS в меню |
+| **Rayman 3** | MIDP 1.0 / Nokia Sound OTT | 176×208 | **68–69 FPS** | 3.7 МБ RSS, `present ~0.8 мс/к`, OTT-музыка заставки и SFX |
 | **2 Fast 2 Furious** | MIDP 2.0 / Nokia UI | 208×208 | **58–62 FPS** | 4.3–5.5 МБ RSS, `present 0.37–0.62 мс/к`, busy-wait цикл |
 | **Gothic 3: The Beginning** | MIDP 2.0 (HandyGames) | 240×320 | **58–60 FPS** | 4.3 МБ RSS, `present 0.36–0.51 мс/к` (`0.7 мс/к` в `ROT90`) |
 | **Aladdin 2: The New Adventure** | MIDP 2.0 + AMR-NB + MIDI | 320×240 | **49 FPS** | 5.1 МБ RSS, `present 1.23 мс/к` (-39%), полные SFX и MIDI |
@@ -62,7 +63,7 @@ AOT-компилятор (Ahead-of-Time), который переводит J2ME
 | **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **25–32 FPS** | 4.0–5.9 МБ RSS, `present 1.74 мс/к` |
 | **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 4.5 МБ RSS, `present 1.63 мс/к` (лимит игры) |
 
-> Все 18 игр проверены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`, прямой `/dev/fb0`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
+> Все 19 игр (плюс JBenchmark 1.1.1 = **2505** и 2.1.1 = **1332**) проверены на реальном железе **BittBoy PocketGo v1** (`MiyooCFW 2.0.0-beta`, `696–720 МГц`, прямой `/dev/fb0`); синтетический тест-сьют `01`–`07` проходит **7/7 PASS** для `--target host` и `--target miyoo`. Для *S.T.A.L.K.E.R. Mobile HD* показан фанатский HD-мод с `ae-mods.ru`, а не оригинальный релиз.
 
 ### Скриншоты
 

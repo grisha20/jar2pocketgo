@@ -98,8 +98,21 @@ public class Form extends Screen {
     }
 
     @Override
+    public void internalShowNotify(boolean s) {
+        super.internalShowNotify(s);
+        for (int i = 0; i < items.size(); i++) {
+            items.elementAt(i).internalShowNotify(s);
+        }
+    }
+
+    @Override
     public void internalKeyEvent(int keyCode, boolean pressed) {
-        if (!pressed) return;
+        if (!pressed) {
+            if (focusIndex >= 0 && focusIndex < items.size()) {
+                items.elementAt(focusIndex).internalKeyRelease(keyCode);
+            }
+            return;
+        }
         if (dispatchSoftkey(keyCode)) return;
         if (items.isEmpty()) return;
         if (focusIndex >= 0 && focusIndex < items.size()) {
@@ -111,6 +124,13 @@ public class Form extends Screen {
         } else if (keyCode == -2 || keyCode == Canvas.KEY_NUM8) {
             focusIndex = (focusIndex + 1) % items.size();
             MidpRuntime.requestRepaint();
+        }
+    }
+
+    @Override
+    public void internalKeyRepeated(int keyCode) {
+        if (focusIndex >= 0 && focusIndex < items.size()) {
+            items.elementAt(focusIndex).internalKeyRepeat(keyCode);
         }
     }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.17 — 2026-12-18
+
+### Nokia Sound OTT (`FORMAT_TONE`) Audio (GitHub Issue #6) & MIDP 2.0 `CustomItem` / `ContentConnection` (Issue #7)
+- **Implemented Nokia Sound `FORMAT_TONE` (Smart Messaging 3.0 OTT) & frequency playback (`src/MidpShims/vendor/com/nokia/mid/sound/NokiaOttDecoder.java`, `Sound.java`, `src/Runtime/audio/midp_audio.c`):** added a pure-integer Nokia OTT bitstream → SMF Type 0 MIDI decoder (`NokiaOttDecoder.ottToMidi`) and `Sound(int freq, long duration)` tone synthesis (`freqToMidi`), wired `Sound.getState()` to real native player state (`cAudioGetState`), raised `MAX_PLAYERS` from `16` to `32` (for games allocating 21+ concurrent `Sound` slots like *Rayman 3*), and added env-gated `MIDP_LOG_AUDIO=1` tracing.
+- **Added MIDP 2.0 `CustomItem`, `ItemCommandListener` & GCF `ContentConnection` (`src/MidpShims/midp/javax/microedition/lcdui/CustomItem.java`, `ItemCommandListener.java`, `Form.java`, `Item.java`, `src/MidpShims/cldc/javax/microedition/io/ContentConnection.java`, `HttpConnection.java`):** fixes TeaVM AOT translation failures in *JBenchmark 1.1.1* and *JBenchmark 2.1.1* (`CustomItem`, `ContentConnection`) and adds `Form` layout/paint/clip-restore/key/sizeChanged dispatch for `CustomItem`.
+- **Expanded synthetic regression tests (`tests/synthetic-midlets/05-test-forms-audio/TestFormsAudioMIDlet.java`):** covers `CustomItem`, `ItemCommandListener`, `ContentConnection`, Nokia OTT `FORMAT_TONE`, and `Sound(int freq, long duration)`.
+- **Verified live on PocketGo v1 (`696 MHz`):**
+  - *Rayman 3* (`176×208`, Nokia UI/Sound): **`68–69 FPS`** (`present ~0.8 ms/f`, `3.7 MB RSS`) with splash music (`musicsplash`) and in-game/UI OTT SFX playing cleanly.
+  - *Aladdin 2: The New Adventure* (`240×320`, `supplied by ismayeel`): confirmed smooth continuous movement on D-Pad hold (`keyRepeated`).
+  - *JBenchmark 1.1.1* (`320×240`): completes full suite, score **`2505`** (`4.9 MB RSS`); *JBenchmark 2.1.1* (`320×240`): completes full suite, score **`1332`** (`5.0 MB RSS`).
+  - Synthetic `test-suite` passes `7/7` on both `--target host` and `--target miyoo`.
+
 ## v0.2.16 — 2026-12-17
 
 ### C11 Invalid UCN String Fix (GitHub Issue #5) & `2 Fast 2 Furious` `208×208` (Issue #4)

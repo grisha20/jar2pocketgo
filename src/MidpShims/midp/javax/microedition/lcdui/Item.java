@@ -68,7 +68,9 @@ public abstract class Item {
 
     boolean internalKey(int keyCode) { return false; }
 
-    public interface ItemCommandListener {
-        void commandAction(Command c, Item item);
-    }
+    void internalKeyRelease(int keyCode) {}
+
+    void internalKeyRepeat(int keyCode) {}
+
+    void internalShowNotify(boolean shown) {}
 }
