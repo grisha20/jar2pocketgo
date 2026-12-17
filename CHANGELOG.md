@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.16 — 2026-12-17
+
+### C11 Invalid UCN String Fix (GitHub Issue #5) & `2 Fast 2 Furious` `208×208` (Issue #4)
+- **Fixed Clang C11 UCN compilation failures in TeaVM `strings.c` (`src/Cli/Pipeline/TeaVmCodeRewriter.cs`, `src/Cli/Pipeline/TeaVmPostProcessor.cs`):** added `TeaVmCodeRewriter.FixTeaVmInvalidUcnStrings()` to detect `TEAVM_STRING(...)` literals containing ISO C11 §6.4.3-illegal universal character names (`\u0000`–`\u009F` excluding `$`/`@`/`` ` ``, or surrogates `U+D800`–`U+DFFF`) — e.g. obfuscated/binary data strings in *Ghouls N Ghosts* — decode all escape sequences into UTF-16 code units, and rewrite them to `TEAVM_STRING_FROM_CODES(len, hash, 0x...., ..., 0)`.
+- **Added C1 control-character regression test (`tests/synthetic-midlets/01-test-gfx/TestGfxMIDlet.java`):** verifies compile-time UCN rewrite (`"\u0010\u008aQOH\u0083\u009f"`) and runtime `length()`/`charAt()` integrity across both `--target host` and `--target miyoo`.
+- **Fixed right-edge clipping in *2 Fast 2 Furious* (`toolchains/quirks.json`):** updated `"2 Fast 2 Furious"` profile screen size from `176x208` to its native `208x208` (`iGameConstants.SCREEN_WIDTH = 208`, `SCREEN_HEIGHT = 208`).
+- **Verified live on PocketGo v1 (`696 MHz`):** *Ghouls N Ghosts* (`240×320`) builds cleanly and plays Level 1 at **`99–100 FPS`** (`113–116 FPS` title, `present ~1.5–1.7 ms/f`, `5.6 MB RSS`); *2 Fast 2 Furious* (`208×208`) renders full unclipped menus/softkeys (`5.5 MB RSS`); synthetic `test-suite` passes `7/7` (`host` & `miyoo`).
+
 ## v0.2.15 — 2026-12-16
 
 ### Cooperative Busy-Wait Input Pump (GitHub Issue #4) & `MIDP_LOG_STDERR` (Issue #3)

@@ -7,6 +7,7 @@ internal static class TeaVmPostProcessor
     public static void Process(string cOutDir)
     {
         PatchRuntimeSupportFiles(cOutDir);
+        TeaVmCodeRewriter.FixTeaVmInvalidUcnStrings(cOutDir);
         TeaVmCodeRewriter.StripDeadCallSites(cOutDir);
         FixTeaVmSleepPtrBug(cOutDir);
         FixTeaVmMonitorGcBug(cOutDir);

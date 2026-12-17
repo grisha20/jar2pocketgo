@@ -4,11 +4,21 @@ import javax.microedition.lcdui.game.TiledLayer;
 import javax.microedition.midlet.MIDlet;
 
 public class TestGfxMIDlet extends MIDlet {
+    private static final String C1_CTRL_SAMPLE = "\u0010\u008aQOH\u0083\u009f";
+
     private static final class GfxCanvas extends Canvas {
         private Image spriteImg;
         private TiledLayer tiles;
 
         GfxCanvas() {
+            int sum = 0;
+            for (int i = 0; i < C1_CTRL_SAMPLE.length(); i++) {
+                sum += C1_CTRL_SAMPLE.charAt(i);
+            }
+            int expectedSum = 0x0010 + 0x008a + 'Q' + 'O' + 'H' + 0x0083 + 0x009f;
+            if (C1_CTRL_SAMPLE.length() != 7 || C1_CTRL_SAMPLE.charAt(1) != 0x008a || sum != expectedSum) {
+                throw new RuntimeException("C1 control string mismatch: " + C1_CTRL_SAMPLE);
+            }
             try {
                 spriteImg = Image.createImage("/sprite.png");
                 Image tileImg = Image.createImage("/tiles.png");

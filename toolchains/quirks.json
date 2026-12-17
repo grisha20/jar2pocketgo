@@ -119,7 +119,7 @@
     {
       "name": "2 Fast 2 Furious",
       "matchNameContains": "2Fast 2Furious",
-      "screen": "176x208",
+      "screen": "208x208",
       "scale": "fit",
       "softkeys": "nokia",
       "heapMb": 4

@@ -9,6 +9,205 @@ internal static class TeaVmCodeRewriter
     // On x86_64, CPU shift instructions mask counts by & 31 / & 63, matching JLS §15.19;
     // on ARMv5TE, shift counts >= 32 or < 0 zero the result instead of wrapping.
     private static readonly Regex SafeSmallShiftRx = new(@"^INT32_C\((\d+)\)$", RegexOptions.Compiled);
+    private static readonly Regex TeavmStringLineRx = new(
+        @"^([ \t]*)TEAVM_STRING\((\d+),\s*(-?\d+),\s*u""((?:[^""\\]|\\.)*)""\)(.*)$",
+        RegexOptions.Compiled);
+
+    // ISO C11 §6.4.3 / Clang forbids \u0000..\u009F (except $ 0x24, @ 0x40, ` 0x60) and surrogates in u"..." literals.
+    // Rewrite any TEAVM_STRING(...) containing an illegal UCN to TEAVM_STRING_FROM_CODES(len, hash, 0x...., ..., 0).
+    public static void FixTeaVmInvalidUcnStrings(string cOutDir)
+    {
+        string stringsC = Path.Combine(cOutDir, "strings.c");
+        if (!File.Exists(stringsC)) return;
+
+        string raw = File.ReadAllText(stringsC);
+        if (!raw.Contains("TEAVM_STRING(", StringComparison.Ordinal) ||
+            (!raw.Contains(@"\u", StringComparison.Ordinal) && !raw.Contains(@"\U", StringComparison.Ordinal)))
+        {
+            return;
+        }
+
+        string newline = raw.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        string[] lines = raw.Replace("\r\n", "\n").Split('\n');
+        bool modified = false;
+
+        for (int idx = 0; idx < lines.Length; idx++)
+        {
+            string line = lines[idx];
+            if (!line.Contains("TEAVM_STRING(", StringComparison.Ordinal) ||
+                (!line.Contains(@"\u", StringComparison.Ordinal) && !line.Contains(@"\U", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            var m = TeavmStringLineRx.Match(line);
+            if (!m.Success) continue;
+
+            string body = m.Groups[4].Value;
+            if (!HasIllegalC11Ucn(body)) continue;
+
+            if (!int.TryParse(m.Groups[2].Value, out int expectedLen)) continue;
+
+            if (!TryDecodeC11Literal(body, out var codes) || codes.Count != expectedLen)
+            {
+                Console.Error.WriteLine($"[teavm-fix] Warning: skipped UCN rewrite in strings.c line {idx + 1} (expected len {expectedLen}, decoded {codes?.Count ?? -1}).");
+                continue;
+            }
+
+            var sb = new StringBuilder(m.Groups[1].Value.Length + 48 + codes.Count * 8 + m.Groups[5].Value.Length);
+            sb.Append(m.Groups[1].Value)
+              .Append("TEAVM_STRING_FROM_CODES(")
+              .Append(m.Groups[2].Value)
+              .Append(", ")
+              .Append(m.Groups[3].Value);
+            foreach (ushort code in codes)
+            {
+                sb.Append(", 0x").Append(code.ToString("x4"));
+            }
+            sb.Append(", 0)").Append(m.Groups[5].Value);
+            lines[idx] = sb.ToString();
+            modified = true;
+        }
+
+        if (modified)
+        {
+            File.WriteAllText(stringsC, string.Join(newline, lines));
+        }
+    }
+
+    private static bool IsIllegalC11Ucn(uint cp)
+    {
+        if (cp < 0x00A0u && cp != 0x0024u && cp != 0x0040u && cp != 0x0060u) return true;
+        if (cp >= 0xD800u && cp <= 0xDFFFu) return true;
+        return cp > 0x10FFFFu;
+    }
+
+    private static bool TryParseHex(string s, int start, int digits, out uint value)
+    {
+        value = 0;
+        if (start + digits > s.Length) return false;
+        for (int i = 0; i < digits; i++)
+        {
+            char c = s[start + i];
+            uint d;
+            if (c >= '0' && c <= '9') d = (uint)(c - '0');
+            else if (c >= 'a' && c <= 'f') d = (uint)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = (uint)(c - 'A' + 10);
+            else return false;
+            value = (value << 4) | d;
+        }
+        return true;
+    }
+
+    private static bool IsOctalDigit(char c) => c >= '0' && c <= '7';
+
+    private static bool IsHexDigit(char c) =>
+        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+
+    private static bool HasIllegalC11Ucn(string body)
+    {
+        for (int i = 0; i < body.Length; i++)
+        {
+            if (body[i] != '\\') continue;
+            if (i + 1 >= body.Length) break;
+            char esc = body[i + 1];
+            if (esc == 'u' && TryParseHex(body, i + 2, 4, out uint cp4))
+            {
+                if (IsIllegalC11Ucn(cp4)) return true;
+                i += 5;
+                continue;
+            }
+            if (esc == 'U' && TryParseHex(body, i + 2, 8, out uint cp8))
+            {
+                if (IsIllegalC11Ucn(cp8)) return true;
+                i += 9;
+                continue;
+            }
+            i++; // skip escaped character (including '\\')
+        }
+        return false;
+    }
+
+    private static bool TryDecodeC11Literal(string body, out List<ushort> codes)
+    {
+        codes = new List<ushort>(body.Length);
+        for (int i = 0; i < body.Length; i++)
+        {
+            char c = body[i];
+            if (c != '\\')
+            {
+                codes.Add(c);
+                continue;
+            }
+            if (i + 1 >= body.Length) return false;
+            char esc = body[i + 1];
+            switch (esc)
+            {
+                case '\'': codes.Add(0x27); i++; break;
+                case '"': codes.Add(0x22); i++; break;
+                case '?': codes.Add(0x3F); i++; break;
+                case '\\': codes.Add(0x5C); i++; break;
+                case 'a': codes.Add(0x07); i++; break;
+                case 'b': codes.Add(0x08); i++; break;
+                case 'f': codes.Add(0x0C); i++; break;
+                case 'n': codes.Add(0x0A); i++; break;
+                case 'r': codes.Add(0x0D); i++; break;
+                case 't': codes.Add(0x09); i++; break;
+                case 'v': codes.Add(0x0B); i++; break;
+                case 'u':
+                    if (!TryParseHex(body, i + 2, 4, out uint cp4)) return false;
+                    codes.Add((ushort)cp4);
+                    i += 5;
+                    break;
+                case 'U':
+                    if (!TryParseHex(body, i + 2, 8, out uint cp8)) return false;
+                    if (cp8 <= 0xFFFFu)
+                    {
+                        codes.Add((ushort)cp8);
+                    }
+                    else
+                    {
+                        uint v = cp8 - 0x10000u;
+                        codes.Add((ushort)(0xD800u + (v >> 10)));
+                        codes.Add((ushort)(0xDC00u + (v & 0x3FFu)));
+                    }
+                    i += 9;
+                    break;
+                case 'x':
+                    int j = i + 2;
+                    if (j >= body.Length || !IsHexDigit(body[j])) return false;
+                    uint hv = 0;
+                    while (j < body.Length && IsHexDigit(body[j]))
+                    {
+                        char h = body[j++];
+                        uint d = (uint)(h <= '9' ? h - '0' : (h >= 'a' ? h - 'a' + 10 : h - 'A' + 10));
+                        hv = (hv << 4) | d;
+                    }
+                    codes.Add((ushort)hv);
+                    i = j - 1;
+                    break;
+                default:
+                    if (IsOctalDigit(esc))
+                    {
+                        uint ov = (uint)(esc - '0');
+                        int k = i + 2;
+                        for (int n = 1; n < 3 && k < body.Length && IsOctalDigit(body[k]); n++, k++)
+                        {
+                            ov = (ov << 3) | (uint)(body[k] - '0');
+                        }
+                        codes.Add((ushort)ov);
+                        i = k - 1;
+                    }
+                    else
+                    {
+                        codes.Add(esc);
+                        i++;
+                    }
+                    break;
+            }
+        }
+        return true;
+    }
 
     public static void FixTeaVmJavaShiftSemantics(string cOutDir)
     {

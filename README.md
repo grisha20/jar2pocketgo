@@ -53,7 +53,8 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | **Fly & Destroy 3D** | Mascot Capsule v3 | 320×240 | **21–22 FPS** | 36–50 FPS light scenes, 6.1 MB RSS, `present 0.68 ms/f` (-46%) |
 | **Devil May Cry 3D** | Mascot Capsule v3 | 240×320 | **18–20 FPS** | Hits 20 FPS combat cap (25 FPS menu), 6.0 MB RSS |
 | **FIFA 11** | MIDP 2.0 | 320×240 | **60–70 FPS** | 8.0 MB RSS, `present 0.55 ms/f` (-47%) |
-| **2 Fast 2 Furious** | MIDP 2.0 / Nokia UI | 176×208 | **58–62 FPS** | 4.3 MB RSS, `present 0.37–0.62 ms/f`, busy-wait loop |
+| **Ghouls N Ghosts** | MIDP 2.0 (Capcom) | 240×320 | **99–100 FPS** | 5.6 MB RSS, `present 1.5–1.7 ms/f`, 113–116 FPS menu |
+| **2 Fast 2 Furious** | MIDP 2.0 / Nokia UI | 208×208 | **58–62 FPS** | 4.3–5.5 MB RSS, `present 0.37–0.62 ms/f`, busy-wait loop |
 | **Gothic 3: The Beginning** | MIDP 2.0 (HandyGames) | 240×320 | **58–60 FPS** | 4.3 MB RSS, `present 0.36–0.51 ms/f` (`0.7 ms/f` `ROT90`) |
 | **Aladdin 2: The New Adventure** | MIDP 2.0 + AMR-NB + MIDI | 320×240 | **49 FPS** | 5.1 MB RSS, `present 1.23 ms/f` (-39%), full SFX/MIDI |
 | **Revival 2** | MIDP 2.0 (Herocraft 4X) | 320×240 | **48–50 FPS** | 5.1 MB RSS, `present 0.98 ms/f` |
@@ -61,7 +62,7 @@ Instead of running a JVM on 32 MB RAM, `jar2pocketgo` compiles Java bytecode ahe
 | **Driver: L.A. Undercover** | Gameloft 2.5D | 240×320 | **25–32 FPS** | 4.0–5.9 MB RSS, `present 1.74 ms/f` |
 | **Asphalt 4 (S40)** | Gameloft BSprite 2D | 128×160 | **9.8 FPS** | 4.5 MB RSS, `present 1.63 ms/f` (game cap) |
 
-> All 17 games verified on real **BittBoy PocketGo v1** hardware (`MiyooCFW 2.0.0-beta`, `696–720 MHz`, direct `/dev/fb0`); `01`–`07` synthetic regression suite passes **7/7** on both `--target host` and `--target miyoo`. Note: *S.T.A.L.K.E.R. Mobile HD* above is the fan-made `ae-mods.ru` HD mod, not the original low-res release.
+> All 18 games verified on real **BittBoy PocketGo v1** hardware (`MiyooCFW 2.0.0-beta`, `696–720 MHz`, direct `/dev/fb0`); `01`–`07` synthetic regression suite passes **7/7** on both `--target host` and `--target miyoo`. Note: *S.T.A.L.K.E.R. Mobile HD* above is the fan-made `ae-mods.ru` HD mod, not the original low-res release.
 
 ### Screenshots
 
