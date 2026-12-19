@@ -9,6 +9,7 @@ internal static class TeaVmCodeRewriter
     // On x86_64, CPU shift instructions mask counts by & 31 / & 63, matching JLS §15.19;
     // on ARMv5TE, shift counts >= 32 or < 0 zero the result instead of wrapping.
     private static readonly Regex SafeSmallShiftRx = new(@"^INT32_C\((\d+)\)$", RegexOptions.Compiled);
+    private static readonly Regex SafeNonZeroConstRx = new(@"^(?:INT32_C|INT64_C)\((-?[1-9]\d*)\)$", RegexOptions.Compiled);
     private static readonly Regex TeavmStringLineRx = new(
         @"^([ \t]*)TEAVM_STRING\((\d+),\s*(-?\d+),\s*u""((?:[^""\\]|\\.)*)""\)(.*)$",
         RegexOptions.Compiled);
@@ -256,6 +257,252 @@ internal static class TeaVmCodeRewriter
                 File.WriteAllText(file, updated);
             }
         }
+    }
+
+    // TeaVM 0.14.1 C backend emits bare C integer `/` and `%` without checking for divisor 0.
+    // On x86_64/Linux/ARM, dividing by 0 inside a Java try/catch traps (SIGFPE / 0xC0000094)
+    // instead of throwing ArithmeticException. Guard non-constant divisions inside TEAVM_TRY blocks.
+    public static void FixTeaVmJavaDivSemantics(string cOutDir)
+    {
+        string runtimeClassesDir = Path.Combine(cOutDir, "classes", "org", "teavm", "runtime");
+        string excC = Path.Combine(runtimeClassesDir, "@uexception@uhandling.c");
+        if (!File.Exists(excC)) excC = Path.Combine(runtimeClassesDir, "ExceptionHandling.c");
+        string excH = Path.Combine(runtimeClassesDir, "@uexception@uhandling.h");
+        if (!File.Exists(excH)) excH = Path.Combine(runtimeClassesDir, "ExceptionHandling.h");
+
+        string arithH = Path.Combine(cOutDir, "classes", "java", "lang", "@uarithmetic@uexception.h");
+        string arithHTxt = File.Exists(arithH) ? File.ReadAllText(arithH) : string.Empty;
+        bool hasArithCls = arithHTxt.Contains("jl_ArithmeticException_Cls", StringComparison.Ordinal);
+        bool hasArithInit = hasArithCls && arithHTxt.Contains("meth_jl_ArithmeticException__init_(", StringComparison.Ordinal);
+
+        if (File.Exists(excC) && File.Exists(excH))
+        {
+            string ctxt = File.ReadAllText(excC);
+            if (!ctxt.Contains("teavm_throwArithmeticException", StringComparison.Ordinal))
+            {
+                string helper;
+                if (hasArithInit)
+                {
+                    ctxt = "#include \"../../../java/lang/@uarithmetic@uexception.h\"\n" + ctxt;
+                    helper = "\nvoid teavm_throwArithmeticException() {\n" +
+                             "    void* teavm_tmp_ptr_0;\n" +
+                             "    meth_otr_ExceptionHandling_throwException((teavm_tmp_ptr_0 = meth_otr_Allocator_allocate(&jl_ArithmeticException_Cls), meth_jl_ArithmeticException__init_(teavm_tmp_ptr_0), teavm_tmp_ptr_0));\n" +
+                             "}\n";
+                }
+                else if (hasArithCls)
+                {
+                    ctxt = "#include \"../../../java/lang/@uarithmetic@uexception.h\"\n" + ctxt;
+                    helper = "\nvoid teavm_throwArithmeticException() {\n" +
+                             "    meth_otr_ExceptionHandling_throwException(meth_otr_Allocator_allocate(&jl_ArithmeticException_Cls));\n" +
+                             "}\n";
+                }
+                else
+                {
+                    helper = "\nvoid teavm_throwArithmeticException() {\n" +
+                             "    teavm_throwNullPointerException();\n" +
+                             "}\n";
+                }
+                File.WriteAllText(excC, ctxt + helper);
+            }
+
+            string htxt = File.ReadAllText(excH);
+            if (!htxt.Contains("teavm_throwArithmeticException", StringComparison.Ordinal))
+            {
+                File.WriteAllText(excH, htxt + "\nextern void teavm_throwArithmeticException();\n");
+            }
+        }
+
+        string coreH = Path.Combine(cOutDir, "core.h");
+        if (File.Exists(coreH))
+        {
+            string ctxt = File.ReadAllText(coreH);
+            if (!ctxt.Contains("TEAVM_DIV", StringComparison.Ordinal))
+            {
+                ctxt += """
+
+                    #ifndef TEAVM_DIV
+                    extern void teavm_throwArithmeticException();
+                    static inline int32_t teavm_idiv32(int32_t a, int32_t b) {
+                        if (b == 0) teavm_throwArithmeticException();
+                        if (a == INT32_MIN && b == -1) return INT32_MIN;
+                        return a / b;
+                    }
+                    static inline int32_t teavm_irem32(int32_t a, int32_t b) {
+                        if (b == 0) teavm_throwArithmeticException();
+                        if (a == INT32_MIN && b == -1) return 0;
+                        return a % b;
+                    }
+                    static inline int64_t teavm_idiv64(int64_t a, int64_t b) {
+                        if (b == 0) teavm_throwArithmeticException();
+                        if (a == INT64_MIN && b == -1) return INT64_MIN;
+                        return a / b;
+                    }
+                    static inline int64_t teavm_irem64(int64_t a, int64_t b) {
+                        if (b == 0) teavm_throwArithmeticException();
+                        if (a == INT64_MIN && b == -1) return 0;
+                        return a % b;
+                    }
+                    static inline float teavm_fdiv(float a, float b) { return a / b; }
+                    static inline double teavm_ddiv(double a, double b) { return a / b; }
+                    #define TEAVM_DIV(a, b) _Generic((a) + (b), \
+                        double: teavm_ddiv, \
+                        float: teavm_fdiv, \
+                        int64_t: teavm_idiv64, \
+                        default: teavm_idiv32)((a), (b))
+                    #define TEAVM_REM(a, b) _Generic((a) + (b), \
+                        int64_t: teavm_irem64, \
+                        default: teavm_irem32)((a), (b))
+                    #endif
+                    """;
+                File.WriteAllText(coreH, ctxt);
+            }
+        }
+
+        string classesDir = Path.Combine(cOutDir, "classes");
+        if (!Directory.Exists(classesDir)) return;
+        foreach (var file in Directory.GetFiles(classesDir, "*.c", SearchOption.AllDirectories))
+        {
+            string txt = File.ReadAllText(file);
+            if (!txt.Contains("TEAVM_TRY", StringComparison.Ordinal)) continue;
+            if (!txt.Contains(" / ", StringComparison.Ordinal) && !txt.Contains(" % ", StringComparison.Ordinal)) continue;
+
+            var sb = new StringBuilder(txt.Length + 128);
+            int pos = 0;
+            bool changed = false;
+            while (pos < txt.Length)
+            {
+                int tryIdx = txt.IndexOf("TEAVM_TRY", pos, StringComparison.Ordinal);
+                if (tryIdx < 0)
+                {
+                    sb.Append(txt, pos, txt.Length - pos);
+                    break;
+                }
+                int blockStart = tryIdx + "TEAVM_TRY".Length;
+                int catchIdx = txt.IndexOf("TEAVM_CATCH", blockStart, StringComparison.Ordinal);
+                if (catchIdx < 0)
+                {
+                    sb.Append(txt, pos, txt.Length - pos);
+                    break;
+                }
+                sb.Append(txt, pos, blockStart - pos);
+                string orig = txt.Substring(blockStart, catchIdx - blockStart);
+                string rewritten = RewriteDivRange(txt, blockStart, catchIdx);
+                if (!string.Equals(orig, rewritten, StringComparison.Ordinal))
+                {
+                    changed = true;
+                    int firstDiv = Math.Min(
+                        rewritten.IndexOf("TEAVM_DIV(", StringComparison.Ordinal) is >= 0 and int fd ? fd : int.MaxValue,
+                        rewritten.IndexOf("TEAVM_REM(", StringComparison.Ordinal) is >= 0 and int fr ? fr : int.MaxValue);
+                    int firstCs = rewritten.IndexOf("TEAVM_WITH_CALL_SITE_ID(", StringComparison.Ordinal);
+                    if (firstCs >= 0 && firstDiv < firstCs)
+                    {
+                        int idStart = firstCs + "TEAVM_WITH_CALL_SITE_ID(".Length;
+                        int idEnd = rewritten.IndexOf(',', idStart);
+                        if (idEnd > idStart)
+                        {
+                            string csId = rewritten.Substring(idStart, idEnd - idStart).Trim();
+                            rewritten = "\n        TEAVM_CALL_SITE(" + csId + ");" + rewritten;
+                        }
+                    }
+                }
+                sb.Append(rewritten);
+                pos = catchIdx;
+            }
+            if (changed)
+            {
+                File.WriteAllText(file, sb.ToString());
+            }
+        }
+    }
+
+    private static string RewriteDivRange(string src, int start, int end)
+    {
+        if (start >= end) return string.Empty;
+        ReadOnlySpan<char> span = src.AsSpan(start, end - start);
+        if (span.IndexOf(" / ") < 0 && span.IndexOf(" % ") < 0)
+        {
+            return src.Substring(start, end - start);
+        }
+
+        var sb = new StringBuilder(end - start + 64);
+        int lastCopy = start;
+        for (int i = start; i < end; i++)
+        {
+            if (TrySkipLiteralOrComment(src, i, end, out int skipEnd))
+            {
+                i = skipEnd - 1;
+                continue;
+            }
+            if (src[i] != '(') continue;
+
+            int closeIdx = FindMatchingParen(src, i, end);
+            if (closeIdx < 0) continue;
+
+            int prev = i - 1;
+            while (prev >= 0 && char.IsWhiteSpace(src[prev])) prev--;
+            bool canWrap = prev < 0 || (!char.IsLetterOrDigit(src[prev]) && src[prev] != '_');
+
+            sb.Append(src, lastCopy, i - lastCopy);
+            if (canWrap && TryInspectDivGroup(src, i + 1, closeIdx, out int opIdx, out char op))
+            {
+                string lhsRaw = src.Substring(i + 1, opIdx - (i + 1));
+                string rhsRaw = src.Substring(opIdx + 3, closeIdx - (opIdx + 3));
+                string lhs = RewriteDivRange(src, i + 1, opIdx).Trim();
+                string rhs = RewriteDivRange(src, opIdx + 3, closeIdx).Trim();
+                if (SafeNonZeroConstRx.IsMatch(rhs))
+                {
+                    if (lhs == lhsRaw.Trim() && rhs == rhsRaw.Trim())
+                    {
+                        sb.Append(src, i, closeIdx - i + 1);
+                    }
+                    else
+                    {
+                        sb.Append('(').Append(lhs).Append(' ').Append(op).Append(' ').Append(rhs).Append(')');
+                    }
+                }
+                else
+                {
+                    sb.Append(op == '/' ? "(TEAVM_DIV(" : "(TEAVM_REM(")
+                      .Append(lhs).Append(", ").Append(rhs).Append("))");
+                }
+            }
+            else
+            {
+                sb.Append('(').Append(RewriteDivRange(src, i + 1, closeIdx)).Append(')');
+            }
+            i = closeIdx;
+            lastCopy = closeIdx + 1;
+        }
+        if (lastCopy < end)
+        {
+            sb.Append(src, lastCopy, end - lastCopy);
+        }
+        return sb.ToString();
+    }
+
+    private static bool TryInspectDivGroup(string src, int start, int end, out int opIdx, out char op)
+    {
+        int depth = 0;
+        for (int i = start; i + 2 < end; i++)
+        {
+            if (TrySkipLiteralOrComment(src, i, end, out int skipEnd))
+            {
+                i = skipEnd - 1;
+                continue;
+            }
+            char c = src[i];
+            if (c == '(' || c == '[' || c == '{') depth++;
+            else if (c == ')' || c == ']' || c == '}') depth--;
+            else if (depth == 0 && c == ' ' && (src[i + 1] == '/' || src[i + 1] == '%') && src[i + 2] == ' ')
+            {
+                opIdx = i;
+                op = src[i + 1];
+                return true;
+            }
+        }
+        opIdx = -1;
+        op = '\0';
+        return false;
     }
 
     private static string RewriteShiftRange(string src, int start, int end)

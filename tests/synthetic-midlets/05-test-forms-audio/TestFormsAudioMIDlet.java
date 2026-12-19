@@ -33,7 +33,7 @@ public class TestFormsAudioMIDlet extends MIDlet implements CommandListener {
             cc.getLength();
         }
         Form form = new Form("Настройки / Audio");
-        form.append(new StringItem("Статус:", "WAV + MIDI + Формы"));
+        form.append(new StringItem("Статус:", "WAV + MIDI\nФормы OK"));
         form.append(new Gauge("Громкость", true, 100, 75));
         form.append(new TextField("Имя игрока", "Hero", 16, TextField.ANY));
         ChoiceGroup cg = new ChoiceGroup("Режим", Choice.EXCLUSIVE,
@@ -47,6 +47,30 @@ public class TestFormsAudioMIDlet extends MIDlet implements CommandListener {
         form.addCommand(cmdOk);
         form.addCommand(cmdBack);
         form.setCommandListener(this);
+
+        /* Verify integer/long divide-by-zero throws catchable ArithmeticException inside try/catch */
+        int zeroDiv = form.size() - form.size();
+        boolean caughtDivZero = false;
+        try {
+            int r = (1000 / zeroDiv);
+            if (r == -1) System.out.println("never");
+        } catch (ArithmeticException ae) {
+            caughtDivZero = true;
+        }
+        if (!caughtDivZero) {
+            throw new RuntimeException("Expected ArithmeticException on int / 0");
+        }
+        boolean caughtLdivZero = false;
+        long lzero = (long) (form.size() - form.size());
+        try {
+            long rl = (10000L / lzero);
+            if (rl == -1L) System.out.println("never");
+        } catch (ArithmeticException ae) {
+            caughtLdivZero = true;
+        }
+        if (!caughtLdivZero) {
+            throw new RuntimeException("Expected ArithmeticException on long / 0");
+        }
 
         try {
             Manager.playTone(69, 40, 60);

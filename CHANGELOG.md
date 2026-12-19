@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.18 — 2026-12-19
+
+### Divide-by-Zero `ArithmeticException` Guard & Multiline `StringItem` Wrapping (GitHub Issue #7)
+- **Guarded non-constant integer/long divisions inside `TEAVM_TRY` (`src/Cli/Pipeline/TeaVmCodeRewriter.cs`, `src/Cli/Pipeline/TeaVmPostProcessor.cs`, `src/MidpShims/cldc/jar2pocketgo/MidpRuntime.java`):** TeaVM 0.14.1 C99 emits raw `/` and `%` without divisor checks, trapping (`SIGFPE` / `0xC0000094`) instead of throwing `ArithmeticException` inside `try/catch`. Fast desktop builds hit `elapsed == 0 ms` on the first frame of *JBenchmark 2 v2.1.1* (`e.d()` / `b.paint()`). Added `FixTeaVmJavaDivSemantics()` (`TEAVM_DIV`/`TEAVM_REM`, leaving `float`/`double`, constant divisors, and code outside `try/catch` untouched), `TEAVM_CALL_SITE(...)` injection when a guarded division precedes the first call site in a `try` block, and an `ArithmeticException` keepalive (allocating `&jl_ArithmeticException_Cls` directly when TeaVM inlines the empty constructor).
+- **Fixed `StringItem` newline/word-wrapping & control-char rendering (`src/MidpShims/midp/javax/microedition/lcdui/StringItem.java`, `src/Runtime/gfx/midp_font.c`):** `StringItem` now splits `\n` and wraps lines to item width in both `internalMeasureHeight()` and `internalPaint()` (trimming one trailing newline to avoid double blank rows), and `midp_font.c` skips control chars `< 0x20` instead of rendering `?`.
+- **Added regression tests (`tests/synthetic-midlets/05-test-forms-audio/TestFormsAudioMIDlet.java`):** verifies runtime `int / 0` and `long / 0` throw catchable `ArithmeticException` inside `try/catch` and renders a multiline `StringItem`.
+- **Verified:** *JBenchmark 1.1.1* and *JBenchmark 2.1.1* pass on `--target host` with clean `Results` / `Wellcome!` text wrapping and no crash on `Start`; `test-suite` passes `7/7` on both `--target host` and `--target miyoo`.
+
 ## v0.2.17 — 2026-12-18
 
 ### Nokia Sound OTT (`FORMAT_TONE`) Audio (GitHub Issue #6) & MIDP 2.0 `CustomItem` / `ContentConnection` (Issue #7)

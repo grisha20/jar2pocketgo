@@ -17,6 +17,7 @@ internal static class TeaVmPostProcessor
         FixTeaVmVolatileSpillPtrBug(cOutDir);
         FixTeaVmArm32AlignmentBug(cOutDir);
         TeaVmCodeRewriter.FixTeaVmJavaShiftSemantics(cOutDir);
+        TeaVmCodeRewriter.FixTeaVmJavaDivSemantics(cOutDir);
     }
 
     private static void PatchRuntimeSupportFiles(string cOutDir)

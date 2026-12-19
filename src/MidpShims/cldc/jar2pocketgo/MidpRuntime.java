@@ -140,6 +140,9 @@ public final class MidpRuntime {
                                scaleMode, softkeys, audio, midi, debugHud) == 0) {
             return false;
         }
+        if (NativeBridge.cVirtWidth() < 0) {
+            throw new ArithmeticException();
+        }
         nativeInitialized = true;
         return true;
     }

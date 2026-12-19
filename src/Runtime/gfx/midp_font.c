@@ -100,7 +100,8 @@ int32_t midp_font_utf8_width(MidpFontSize size, const char *utf8, int32_t len) {
     int32_t pos = 0;
     int32_t count = 0;
     while (pos < len && utf8[pos] != '\0') {
-        next_utf8_cp((const uint8_t *)utf8, len, &pos);
+        uint32_t cp = next_utf8_cp((const uint8_t *)utf8, len, &pos);
+        if (cp < 0x20u) continue;
         count++;
     }
     return count * cw;
@@ -135,6 +136,7 @@ void midp_draw_utf8(const MidpGraphics *g, const char *utf8, int32_t len,
     int32_t cx = dx;
     while (pos < len && utf8[pos] != '\0') {
         uint32_t cp = next_utf8_cp((const uint8_t *)utf8, len, &pos);
+        if (cp < 0x20u) continue;
         const uint8_t *rows = glyph_rows((MidpFontSize)g->font_size, cp);
         for (int32_t ry = 0; ry < ch; ry++) {
             uint8_t bits = rows[ry];
