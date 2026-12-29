@@ -32,6 +32,14 @@ public class TestFormsAudioMIDlet extends MIDlet implements CommandListener {
         if (cc != null) {
             cc.getLength();
         }
+        HttpConnection hc = null;
+        if (hc != null) {
+            try {
+                hc.getHeaderField(0);
+                hc.getHeaderFieldKey(0);
+                hc.getResponseMessage();
+            } catch (Exception ignored) {}
+        }
         Form form = new Form("Настройки / Audio");
         form.append(new StringItem("Статус:", "WAV + MIDI\nФормы OK"));
         form.append(new Gauge("Громкость", true, 100, 75));

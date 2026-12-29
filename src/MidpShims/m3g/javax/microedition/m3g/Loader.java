@@ -15,6 +15,10 @@ public final class Loader {
     private Loader() {}
 
     public static Object3D[] load(byte[] data, int offset) {
+        return loadInternal(data, offset, null);
+    }
+
+    private static Object3D[] loadInternal(byte[] data, int offset, String baseDir) {
         if (data == null || offset < 0 || offset >= data.length) {
             throw new IllegalArgumentException();
         }
@@ -35,7 +39,7 @@ public final class Loader {
 
         /* 2. JSR-184 binary .m3g scene file */
         if (rem >= 12 && matchMagic(data, offset)) {
-            return parseM3g(data, offset, data.length);
+            return parseM3g(data, offset, data.length, baseDir);
         }
 
         NativeBridge.logOnce(500, "M3G Loader: unrecognized binary header");
@@ -44,15 +48,19 @@ public final class Loader {
 
     public static Object3D[] load(String name) {
         if (name == null) throw new NullPointerException();
-        byte[] raw = jar2pocketgo.PakResources.readAllBytes(name.startsWith("/") ? name : "/" + name);
+        String norm = name.startsWith("/") ? name : "/" + name;
+        byte[] raw = jar2pocketgo.PakResources.readAllBytes(norm);
         if (raw == null) {
             raw = jar2pocketgo.PakResources.readAllBytes(name);
+            norm = name;
         }
         if (raw == null || raw.length == 0) {
             NativeBridge.logOnce(501, "M3G Loader resource not found: " + name);
             return new Object3D[0];
         }
-        return load(raw, 0);
+        int slash = norm.lastIndexOf('/');
+        String baseDir = (slash >= 0) ? norm.substring(0, slash + 1) : "/";
+        return loadInternal(raw, 0, baseDir);
     }
 
     private static boolean matchMagic(byte[] d, int off) {
@@ -62,7 +70,7 @@ public final class Loader {
         return true;
     }
 
-    private static Object3D[] parseM3g(byte[] data, int offset, int end) {
+    private static Object3D[] parseM3g(byte[] data, int offset, int end, String baseDir) {
         Vector<Object3D> objs = new Vector<Object3D>();
         Vector<Boolean> refs = new Vector<Boolean>();
         objs.addElement(null); /* 1-based JSR-184 object indices */
@@ -103,7 +111,7 @@ public final class Loader {
             }
             pos += bodyLen + 4; /* skip body + adler32 */
 
-            Reader r = new Reader(section, secOff, secEnd, objs, refs);
+            Reader r = new Reader(section, secOff, secEnd, objs, refs, baseDir);
             while (r.pos + 5 <= r.end) {
                 int otype = r.u8();
                 int olen = r.s32();
@@ -157,13 +165,15 @@ public final class Loader {
         final int end;
         final Vector<Object3D> objs;
         final Vector<Boolean> refs;
+        final String baseDir;
 
-        Reader(byte[] buf, int pos, int end, Vector<Object3D> objs, Vector<Boolean> refs) {
+        Reader(byte[] buf, int pos, int end, Vector<Object3D> objs, Vector<Boolean> refs, String baseDir) {
             this.buf = buf;
             this.pos = pos;
             this.end = end;
             this.objs = objs;
             this.refs = refs;
+            this.baseDir = baseDir;
         }
 
         int u8() { return buf[pos++] & 0xFF; }
@@ -325,7 +335,14 @@ public final class Loader {
             pos = objEnd;
             String uri = new String(buf, start, endStr - start);
             if (uri.length() > 0) {
-                Object3D[] ext = Loader.load(uri);
+                String resolved = uri;
+                if (!uri.startsWith("/") && baseDir != null && baseDir.length() > 0) {
+                    String rel = baseDir + uri;
+                    if (jar2pocketgo.PakResources.readAllBytes(rel) != null) {
+                        resolved = rel;
+                    }
+                }
+                Object3D[] ext = Loader.load(resolved);
                 if (ext != null && ext.length > 0 && ext[0] != null) {
                     return ext[0];
                 }

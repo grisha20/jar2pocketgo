@@ -7,12 +7,25 @@ public class Camera extends Node {
 
     private final Transform proj = new Transform();
     private final float[] tmpMat = new float[16];
+    private int projType = PERSPECTIVE;
+    private float pFovy = 60.0f;
+    private float pAspect = 3.0f / 4.0f;
+    private float pNear = 1.0f;
+    private float pFar = 100.0f;
 
     public Camera() {
         setPerspective(60.0f, 3.0f / 4.0f, 1.0f, 100.0f);
     }
 
     public void setPerspective(float fovy, float aspectRatio, float near, float far) {
+        if (fovy <= 0.0f || fovy >= 180.0f || aspectRatio <= 0.0f || near <= 0.0f || far <= 0.0f) {
+            throw new IllegalArgumentException();
+        }
+        this.projType = PERSPECTIVE;
+        this.pFovy = fovy;
+        this.pAspect = aspectRatio;
+        this.pNear = near;
+        this.pFar = far;
         double f = 1.0 / Math.tan(Math.toRadians(fovy) * 0.5);
         for (int i = 0; i < 16; i++) tmpMat[i] = 0.0f;
         tmpMat[0]  = (float)(f / aspectRatio);
@@ -24,6 +37,14 @@ public class Camera extends Node {
     }
 
     public void setParallel(float fovy, float aspectRatio, float near, float far) {
+        if (fovy <= 0.0f || aspectRatio <= 0.0f) {
+            throw new IllegalArgumentException();
+        }
+        this.projType = PARALLEL;
+        this.pFovy = fovy;
+        this.pAspect = aspectRatio;
+        this.pNear = near;
+        this.pFar = far;
         float h = fovy * 0.5f;
         float w = h * aspectRatio;
         for (int i = 0; i < 16; i++) tmpMat[i] = 0.0f;
@@ -37,12 +58,24 @@ public class Camera extends Node {
 
     public void setGeneric(Transform transform) {
         if (transform == null) throw new NullPointerException();
+        this.projType = GENERIC;
         proj.set(transform);
     }
 
     public int getProjection(Transform transform) {
         if (transform != null) transform.set(proj);
-        return PERSPECTIVE;
+        return projType;
+    }
+
+    public int getProjection(float[] params) {
+        if (params != null && projType != GENERIC) {
+            if (params.length < 4) throw new IllegalArgumentException();
+            params[0] = pFovy;
+            params[1] = pAspect;
+            params[2] = pNear;
+            params[3] = pFar;
+        }
+        return projType;
     }
 
     int[] internalProjQ16() {

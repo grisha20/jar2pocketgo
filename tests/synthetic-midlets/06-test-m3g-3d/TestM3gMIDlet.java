@@ -42,6 +42,10 @@ public class TestM3gMIDlet extends MIDlet implements Runnable {
 
             Camera cam = new Camera();
             cam.setPerspective(55.0f, 240.0f / 320.0f, 0.5f, 40.0f);
+            float[] projParams = new float[4];
+            if (cam.getProjection(projParams) != Camera.PERSPECTIVE || projParams[0] != 55.0f || projParams[3] != 40.0f) {
+                throw new RuntimeException("Camera.getProjection(float[]) mismatch");
+            }
             cam.setTranslation(0.0f, 0.25f, 4.2f);
             world.addChild(cam);
             world.setActiveCamera(cam);

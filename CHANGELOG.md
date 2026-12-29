@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.19 — 2026-12-29
+
+### M3G `Camera.getProjection(float[])`, Relative `.m3g` External Refs & Full `HttpConnection` API (GitHub Issue #8)
+- **Implemented `Camera.getProjection(float[] params)` (`src/MidpShims/m3g/javax/microedition/m3g/Camera.java`):** stores active projection type (`PERSPECTIVE` / `PARALLEL` / `GENERIC`) and parameters (`fovy`, `aspectRatio`, `near`, `far`) for both `getProjection(float[])` and `getProjection(Transform)` — unblocking *JBenchmark 3D v3.1.0* and *JBenchmark HD v4.0.3*.
+- **Completed MIDP 2.0 `HttpConnection` interface (`src/MidpShims/cldc/javax/microedition/io/HttpConnection.java`):** added remaining standard HTTP status constants and methods (including `getHeaderField(int)` and `getHeaderFieldKey(int)` required by *JBenchmark HD v4.0.3*).
+- **Fixed relative external URI resolution in M3G `Loader` (`src/MidpShims/m3g/javax/microedition/m3g/Loader.java`):** `Loader.load(String)` now passes the parent directory of the `.m3g` file into `readExternalReference()`, so relative external textures inside subdirectories (e.g. `bilinear_image0.png`, `texturedcar2_image*.png` inside `/JBenchmarkHD/*.m3g`) load cleanly instead of falling back to 1×1 black placeholders.
+- **Expanded synthetic regression tests (`tests/synthetic-midlets/05-test-forms-audio/TestFormsAudioMIDlet.java`, `06-test-m3g-3d/TestM3gMIDlet.java`):** covers `Camera.getProjection(float[])` and `HttpConnection.getHeaderField(int)` / `getHeaderFieldKey(int)` / `getResponseMessage()`.
+- **Verified:** *JBenchmark 3D v3.1.0* and *JBenchmark HD v4.0.3* build for both `--target host` and `--target miyoo` (`jbenchmark3d.elf`, `jbenchmark_hd.elf`), render all M3G scenes (teapot, fill-rate, soldier corridor, rally car with external textures) cleanly through to the `Results` screen on host, and `test-suite` passes `7/7` on both `--target host` and `--target miyoo`.
+
 ## v0.2.18 — 2026-12-19
 
 ### Divide-by-Zero `ArithmeticException` Guard & Multiline `StringItem` Wrapping (GitHub Issue #7)
